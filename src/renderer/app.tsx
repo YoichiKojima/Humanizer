@@ -6,6 +6,7 @@ import { CONFIRM_NEVER_TRAY, SettingsView, TRAY_MODE_CHANGED } from './settings-
 import { bestOf, ResultModal } from './result-modal';
 import { DetectPanel, type Detection } from './detect-panel';
 import type { ApiState } from '../desktop';
+import { commonText } from '../common-text';
 import { ThemePicker, useDismiss } from './theme';
 import { cn, dialogClass, primaryButton, secondaryButton } from './utils';
 import { useGhost, useOpacity, usePinned } from './window-look';
@@ -154,7 +155,7 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
   async function humanize(from?: SavedRun) {
     if (live.current || (!from && !content.trim())) return;
     setError(null);
-    const original = from?.original ?? content;
+    const original = from?.original ?? commonText(content).trim();
     const before = from?.attempts ?? [];
     const offset = before.reduce((last, a) => Math.max(last, a.attempt), 0);
     // Every round humanizes the original text, a continued run too.
@@ -195,7 +196,7 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
 
   /** Detect: every detector's verdict on the Content text as it is. */
   async function detect() {
-    const text = content.trim();
+    const text = commonText(content).trim();
     if (!text) return;
     const id = ++detectRun.current;
     setDetection({ text, status: 'running' });
@@ -402,7 +403,7 @@ function TextPanel({
           aria-label={`Paste into ${label}`}
           title={`Paste into ${label}`}
           disabled={disabled || readOnly}
-          onClick={() => void navigator.clipboard.readText().then((clip) => clip && onChange(clip))}
+          onClick={() => void navigator.clipboard.readText().then((clip) => clip && onChange(commonText(clip)))}
           className="-my-1 ml-auto inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
         >
           <ClipboardPaste className="size-4" aria-hidden />
@@ -413,6 +414,14 @@ function TextPanel({
         id={`text-${id}`}
         value={text}
         onChange={(event) => onChange(event.target.value)}
+        // Ctrl+V pastes the same common text as the paste button (inserted as typing is, so Ctrl+Z undoes it).
+        onPaste={(event) => {
+          const clip = event.clipboardData.getData('text/plain');
+          const text = commonText(clip);
+          if (text === clip) return;
+          event.preventDefault();
+          document.execCommand('insertText', false, text);
+        }}
         readOnly={readOnly}
         disabled={disabled}
         placeholder={`${label}…`}

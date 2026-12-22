@@ -1,6 +1,7 @@
 import { app, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { commonText } from '../src/common-text';
 import type { ApiState, DetectorCheck, DetectResult, HumanizeAttempt, HumanizeReport, HumanizeResult } from '../src/desktop';
 
 // The Humanize API: every API is described in one JSON (humanizer.api.json; see
@@ -234,6 +235,9 @@ function worstOf(checks: DetectorCheck[]): number {
   return answered.length ? Math.max(...answered) : 100;
 }
 
+/** The text as the APIs get it: the app's common text (src/common-text.ts), trimmed. */
+const clean = (text: string) => commonText(text).trim();
+
 // ---- The run ----
 
 // The run in progress (one at a time): Stop aborts it, its requests in flight too.
@@ -266,7 +270,7 @@ export async function humanize(
   const { signal } = controller;
   const { maxAttempts } = config;
   const detectors = detectorsFor(config, humanizer);
-  const input = text.trim();
+  const input = clean(text);
   const attempts: HumanizeAttempt[] = [];
   try {
     for (let n = 1; n <= maxAttempts; n++) {
@@ -327,7 +331,7 @@ export async function detect(text: unknown): Promise<DetectResult> {
   const controller = new AbortController();
   detecting = controller;
   try {
-    const checks = await Promise.all(detectors.map((d) => check(d, text.trim(), controller.signal)));
+    const checks = await Promise.all(detectors.map((d) => check(d, clean(text), controller.signal)));
     if (controller.signal.aborted) throw new Error('Stopped.');
     return { checks, passed: passedAll(checks), worst: worstOf(checks) };
   } finally {
