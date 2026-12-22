@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { diffWords } from 'diff';
 import { Check, ChevronDown, CircleAlert, CircleCheck, CircleMinus, CircleStop, CircleX, Copy, FileText, Loader2, Play, Square, X } from 'lucide-react';
 import type { ApiState, DetectorCheck, HumanizeAttempt, MeaningCheck } from '../desktop';
+import { Picker } from './ai-setting';
 import { useDismiss } from './theme';
 import { cn, secondaryButton } from './utils';
 
@@ -34,7 +35,7 @@ export type HumanizeRun = {
  * The best result, the original (checked as it is) included: one that passed (every detector, and
  * the meaning kept) over one that didn't, then one whose meaning wasn't found changed, then the
  * lowest worst score (the earlier on a tie, so the original over a result). While a run goes on, one
- * still being checked (by Codex, or Codex's correction by the detectors) comes right after a passed
+ * still being checked (by the AI, or the AI's correction by the detectors) comes right after a passed
  * one: it's the likely answer, so the Result tab doesn't fall back to an older one meanwhile.
  */
 export function bestOf(attempts: HumanizeAttempt[]): HumanizeAttempt | undefined {
@@ -82,12 +83,31 @@ const SORTS: { id: Sort; label: string; title: string }[] = [
   { id: 'highest', label: 'Highest AI', title: 'Worst first: the highest worst score' },
 ];
 
+/** Which results All results shows: all, those that passed, those whose meaning changed, those an AI detector flagged. */
+type Filter = 'all' | 'passed' | 'meaning' | 'ai';
+const FILTERS: { id: Filter; label: string; title: string }[] = [
+  { id: 'all', label: 'All', title: 'Every result' },
+  { id: 'passed', label: 'Passed', title: 'Results that passed every check' },
+  { id: 'meaning', label: 'Meaning failed', title: 'Results whose meaning changed' },
+  { id: 'ai', label: 'AI failed', title: 'Results an AI detector flagged' },
+];
+
+function filtered(attempts: HumanizeAttempt[], filter: Filter): HumanizeAttempt[] {
+  if (filter === 'all') return attempts;
+  if (filter === 'passed') return attempts.filter((a) => a.passed);
+  if (filter === 'meaning') return attempts.filter((a) => a.meaning?.same === false);
+  return attempts.filter((a) => a.checks.some((c) => c.passed === false));
+}
+
 function sorted(attempts: HumanizeAttempt[], sort: Sort): HumanizeAttempt[] {
   if (sort === 'order') return attempts;
   const failed = (a: HumanizeAttempt) => !!a.error || !a.text;
   const dir = sort === 'lowest' ? 1 : -1;
+  // Lowest AI: a result whose meaning changed goes after the others (whatever its score).
+  const changed = (a: HumanizeAttempt) => a.meaning?.same === false;
   return [...attempts].sort((a, b) => {
     if (failed(a) !== failed(b)) return failed(a) ? 1 : -1;
+    if (sort === 'lowest' && changed(a) !== changed(b)) return changed(a) ? 1 : -1;
     if (a.passed !== b.passed) return (a.passed ? -1 : 1) * dir;
     return (a.worst - b.worst) * dir || a.attempt - b.attempt;
   });
@@ -100,6 +120,7 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
   const panel = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<Tab>('result');
   const [sort, setSort] = useState<Sort>('lowest');
+  const [filter, setFilter] = useState<Filter>('all');
   const opened = !!run;
   // Each opening starts on Result, focused (so Escape closes it).
   useEffect(() => {
@@ -137,7 +158,7 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
         <header className="flex items-start gap-3 border-b border-border p-4">
           <div className="min-w-0 flex-1">
             <h2 id="result-title" className="flex items-center gap-2 text-base font-semibold">
-              {running && <Loader2 className="size-4 animate-spin text-primary" aria-hidden />}
+              {running && <Loader2 className="size-4 animate-spin text-amber-600 dark:text-amber-400" aria-hidden />}
               {running ? (run.status === 'stopping' ? 'Stopping…' : 'Humanizing…') : 'Humanized'}
             </h2>
             <Status run={run} count={results.length} chosen={chosen} />
@@ -259,7 +280,16 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
           {tab === 'all' &&
             (attempts.length ? (
               <>
-                <div className="-mt-1 flex flex-wrap items-center justify-end gap-2">
+                <div className="-mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <div className="w-36">
+                    <Picker
+                      compact
+                      label="Filter the results"
+                      value={filter}
+                      options={FILTERS.map((item) => ({ value: item.id, label: `${item.label} (${filtered(attempts, item.id).length})` }))}
+                      onChange={(value) => setFilter(value as Filter)}
+                    />
+                  </div>
                   <div role="radiogroup" aria-label="Sort the results" className="inline-flex rounded-full border border-border p-0.5">
                     {SORTS.map((item) => (
                       <button
@@ -279,7 +309,11 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
                     ))}
                   </div>
                 </div>
-                <Attempts original={run.original} attempts={sorted(attempts, sort)} chosen={chosen?.attempt} />
+                {filtered(attempts, filter).length ? (
+                  <Attempts original={run.original} attempts={sorted(filtered(attempts, filter), sort)} chosen={chosen?.attempt} />
+                ) : (
+                  <p className="text-xs text-muted-foreground">{running ? 'No results match this filter yet.' : 'No results match this filter.'}</p>
+                )}
                 {running && <Loading message={run.progress} small />}
               </>
             ) : running ? (
@@ -437,7 +471,7 @@ function Status({ run, count, chosen }: { run: HumanizeRun; count: number; chose
       <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
         <CircleCheck className="size-3.5 shrink-0" aria-hidden />
         Passed every detector on result {chosen.attempt}
-        {chosen.meaning?.correctedFrom !== undefined ? `, with the meaning of result ${chosen.meaning.correctedFrom} put right by Codex.` : chosen.meaning?.same ? ', with the same meaning as the original.' : '.'}
+        {chosen.meaning?.correctedFrom !== undefined ? `, with the meaning of result ${chosen.meaning.correctedFrom} put right by ${chosen.humanizer ?? 'Codex'}.` : chosen.meaning?.same ? ', with the same meaning as the original.' : '.'}
       </p>
     );
   }
@@ -584,7 +618,7 @@ function Attempts({ original, attempts, chosen }: { original: string; attempts: 
   return (
     <ol className="flex flex-col gap-3">
       {attempts.map((attempt) => (
-        <li key={attempt.attempt} className={cn('rounded-lg border p-3', attempt.attempt === chosen ? 'border-primary' : 'border-border')}>
+        <li key={attempt.attempt} className={cn('rounded-lg border p-3', checkingNow(attempt) ? 'border-amber-500' : attempt.attempt === chosen ? 'border-primary' : 'border-border')}>
           <div className="flex flex-wrap items-center gap-2">
             <span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold tabular-nums">
               {attempt.original ? <FileText className="size-3.5" aria-hidden /> : attempt.attempt}
@@ -622,7 +656,7 @@ function Attempts({ original, attempts, chosen }: { original: string; attempts: 
 }
 
 /**
- * The detectors' verdicts, then (meaning) Codex's on the meaning. Clicking one opens its whole
+ * The detectors' verdicts, then (meaning) the AI's on the meaning. Clicking one opens its whole
  * answer under it, and closes any other.
  */
 export function CheckList({ checks, meaning, className }: { checks: DetectorCheck[]; meaning?: MeaningCheck; className?: string }) {
@@ -641,7 +675,7 @@ export function CheckList({ checks, meaning, className }: { checks: DetectorChec
 /** The meaning row's key among the open rows (no detector is named so). */
 const MEANING = '\u0000meaning';
 
-/** Codex's verdict: same meaning as the original, changed (each change under it), or not checked. */
+/** The AI's verdict (Codex or Claude): same meaning as the original, changed (each change under it), or not checked. */
 function MeaningRow({ meaning, open, onToggle }: { meaning: MeaningCheck; open: boolean; onToggle: () => void }) {
   const changes = meaning.changes.length;
   return (
@@ -655,7 +689,7 @@ function MeaningRow({ meaning, open, onToggle }: { meaning: MeaningCheck; open: 
         className="-mx-1 flex w-[calc(100%+0.5rem)] items-center gap-2 rounded px-1 text-left enabled:hover:bg-muted"
       >
         {meaning.pending ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" aria-label="Checking" />
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-amber-600 dark:text-amber-400" aria-label="Checking" />
         ) : meaning.same === null ? (
           <CircleMinus className="size-3.5 shrink-0 text-muted-foreground" aria-label="Skipped" />
         ) : meaning.same ? (
@@ -664,10 +698,10 @@ function MeaningRow({ meaning, open, onToggle }: { meaning: MeaningCheck; open: 
           <CircleX className="size-3.5 shrink-0 text-red-600 dark:text-red-400" aria-label="Failed" />
         )}
         <span className="font-medium">Meaning</span>
-        <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">Codex</span>
+        <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">{meaning.by ?? 'Codex'}</span>
         <span className="ml-auto text-right">
           {meaning.pending ? (
-            <span className="text-muted-foreground">Comparing with the original…</span>
+            <span className="font-medium text-amber-600 dark:text-amber-400">Comparing with the original…</span>
           ) : meaning.same === null ? (
             <span className="text-muted-foreground">Skipped: {meaning.error?.slice(0, 60)}</span>
           ) : meaning.correctedFrom !== undefined ? (
@@ -754,11 +788,16 @@ function CheckRow({ check, open, onToggle }: { check: DetectorCheck; open: boole
   );
 }
 
+/** Still being checked (the AI's meaning check, or the AI's correction before the detectors answer). */
+function checkingNow(attempt: HumanizeAttempt): boolean {
+  return !attempt.error && (attempt.meaning?.pending === true || (attempt.meaning?.correctedFrom !== undefined && attempt.checks.length === 0 && !attempt.passed));
+}
+
 function verdictBadge(attempt: HumanizeAttempt) {
   if (attempt.error) return <Badge tone="bad">Failed</Badge>;
   if (attempt.meaning?.pending) return <Badge tone="warn">Checking meaning…</Badge>;
   if (attempt.meaning?.same === false) return <Badge tone="bad">Meaning changed</Badge>;
-  // Codex's correction, before the detectors answer.
+  // The AI's correction, before the detectors answer.
   if (attempt.meaning?.correctedFrom !== undefined && attempt.checks.length === 0 && !attempt.passed) return <Badge tone="warn">Checking AI…</Badge>;
   if (attempt.passed) return <Badge tone="good">Passed</Badge>;
   return <Badge tone="warn">Not passed · {round(attempt.worst)}% AI</Badge>;

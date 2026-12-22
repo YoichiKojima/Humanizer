@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Check, ChevronDown, ClipboardPaste, History, Info, ListChecks, Loader2, LogIn, Minus, Pin, Power, ScanSearch, Settings, TriangleAlert, WandSparkles, X } from 'lucide-react';
-import { useCodexSignedIn } from './codex-setting';
+import { AI_NAMES, useAiState } from './ai-setting';
 import { GhostIcon, OpacityRange } from './controls';
 import { HistoryView, saveRun, type SavedRun } from './history';
 import { CONFIRM_NEVER_TRAY, SettingsView, TRAY_MODE_CHANGED, type SettingsTarget } from './settings-view';
@@ -123,7 +123,7 @@ function useStoredText(key: string): [string, (text: string) => void] {
  * left as it was: the result is copied from the window. Closing the window only hides it: while
  * the run goes on the button reads "Humanizing (results)…" and shows it again.
  * Once it has ended, Continue runs more rounds on the original text, adding to the same results.
- * Instructions can be typed in only while Codex (ChatGPT) is signed in (Settings → Codex).
+ * Instructions can be typed in only while the AI chosen in Settings → AI (Codex or Claude) is signed in.
  */
 function MainView({
   active,
@@ -141,7 +141,10 @@ function MainView({
   const [instructions, setInstructions] = useStoredText('hz-text-technical');
   const [content, setContent] = useStoredText('hz-text-content');
   // Only the Instructions use it: not asked while they're off (features.ts).
-  const codexSignedIn = useCodexSignedIn(active && USE_INSTRUCTIONS) && USE_INSTRUCTIONS;
+  const ai = useAiState(active && USE_INSTRUCTIONS);
+  const aiReady = !!ai?.ready && USE_INSTRUCTIONS;
+  const aiName = AI_NAMES[ai?.provider ?? 'codex'];
+  const noAi = ai?.provider === 'none';
   const [error, setError] = useState<string | null>(null);
   // The latest run, live or ended; null: none to show.
   const [run, setRun] = useState<SavedRun | null>(null);
@@ -153,7 +156,7 @@ function MainView({
   // Detect AI: the Content text checked as it is; null: its window is closed.
   const [detection, setDetection] = useState<Detection | null>(null);
   const detectRun = useRef(0);
-  // Check Instructions: the Content text checked by Codex against the Instructions; null: closed.
+  // Check Instructions: the Content text checked by the chosen AI against the Instructions; null: closed.
   const [checking, setChecking] = useState<InstructionChecking | null>(null);
   const checkRun = useRef(0);
 
@@ -175,7 +178,7 @@ function MainView({
             : {
                 ...attempt,
                 attempt: attempt.attempt + r.offset,
-                // Codex's correction points at its result (and back): numbered the same way.
+                // The AI's correction points at its result (and back): numbered the same way.
                 ...(attempt.meaning && { meaning: { ...attempt.meaning, correctedIn: shift(attempt.meaning.correctedIn), correctedFrom: shift(attempt.meaning.correctedFrom) } }),
               };
           return { ...r, attempts: [...r.attempts.filter((a) => a.attempt !== numbered.attempt), numbered], maxAttempts: maxAttempts ? r.offset + maxAttempts : r.maxAttempts };
@@ -257,25 +260,25 @@ function MainView({
     setDetection(null);
   }
 
-  /** Check Instructions: Codex says, rule by rule, whether the Content text follows the Instructions. */
+  /** Check Instructions: the chosen AI says, rule by rule, whether the Content text follows the Instructions. */
   async function checkInstructions() {
     const text = commonText(content).trim();
     const rules = instructions.trim();
     if (!text || !rules) return;
     const id = ++checkRun.current;
-    setChecking({ instructions: rules, text, status: 'running' });
+    setChecking({ instructions: rules, text, status: 'running', by: aiName });
     try {
-      const result = await window.desktop.codexCheck(rules, text);
-      if (id === checkRun.current) setChecking({ instructions: rules, text, status: 'done', result });
+      const result = await window.desktop.aiCheck(rules, text);
+      if (id === checkRun.current) setChecking({ instructions: rules, text, status: 'done', by: aiName, result });
     } catch (err) {
-      if (id === checkRun.current) setChecking({ instructions: rules, text, status: 'done', error: (err as Error).message });
+      if (id === checkRun.current) setChecking({ instructions: rules, text, status: 'done', by: aiName, error: (err as Error).message });
     }
   }
 
   function closeCheck() {
     // Closing while it runs stops it.
     checkRun.current++;
-    window.desktop.codexCheckStop();
+    window.desktop.aiCheckStop();
     setChecking(null);
   }
 
@@ -293,15 +296,15 @@ function MainView({
           placeholder="Rules for the result, e.g. keep it formal, under 200 words…"
           text={instructions}
           onChange={setInstructions}
-          disabled={!codexSignedIn}
-          disabledBadge="Sign in to Codex to use"
+          disabled={!aiReady}
+          disabledBadge={noAi ? 'Choose an AI in Settings' : `Sign in to ${aiName} to use`}
           disabledHint={
             <>
-              <p className="text-sm font-semibold">Sign in to Codex to use Instructions</p>
-              <p className="mt-1 text-xs text-muted-foreground">Instructions are applied with ChatGPT through Codex. Sign in with this PC's Codex or another ChatGPT account.</p>
-              <button type="button" onClick={() => onOpenSettings('codex')} className={cn(primaryButton, 'mt-3')}>
+              <p className="text-sm font-semibold">{noAi ? 'Choose an AI to use Instructions' : `Sign in to ${aiName} to use Instructions`}</p>
+              <p className="mt-1 text-xs text-muted-foreground">Instructions are checked with Codex (ChatGPT) or Claude. Pick one and sign in in Settings → AI.</p>
+              <button type="button" onClick={() => onOpenSettings('ai')} className={cn(primaryButton, 'mt-3')}>
                 <LogIn className="size-3.5" aria-hidden />
-                Sign in to Codex
+                {noAi ? 'Open AI settings' : `Sign in to ${aiName}`}
               </button>
             </>
           }
@@ -320,7 +323,7 @@ function MainView({
           <ScanSearch className="size-3.5" aria-hidden />
           Detect AI
         </button>
-        {codexSignedIn && (
+        {aiReady && (
           <button
             type="button"
             onClick={() => void checkInstructions()}
@@ -332,7 +335,7 @@ function MainView({
                   ? 'Write some Instructions first'
                   : !content.trim()
                     ? 'Type some Content first'
-                    : 'Ask Codex whether the Content follows each of the Instructions'
+                    : `Ask ${aiName} whether the Content follows each of the Instructions`
             }
             className="inline-flex h-8 items-center gap-1.5 rounded-full border border-primary/60 bg-background px-3.5 text-sm font-medium text-foreground shadow-sm ring-4 ring-background transition hover:bg-primary/10 disabled:cursor-not-allowed disabled:[&>*]:opacity-60 disabled:text-muted-foreground disabled:hover:bg-background"
           >

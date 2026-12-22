@@ -2,7 +2,7 @@ import { app, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { commonText } from '../src/common-text';
-import { codexMeaning, codexReady } from './codex';
+import { aiMeaning, aiName, aiReady } from './ai';
 import type { ApiState, DetectorCheck, DetectResult, HumanizeAttempt, HumanizeReport, HumanizeResult } from '../src/desktop';
 
 // The Humanize API: every API is described in one JSON (humanizer.api.json; see
@@ -264,8 +264,8 @@ export function humanizeStop(): void {
 
 /**
  * The Humanize button: humanizes `text` with the chosen humanizer (read again before each result,
- * so a change mid-run applies from the next one), then checks it with its detectors; while Codex is
- * signed in, a result that passes them goes to Codex, which checks its meaning against `text` and
+ * so a change mid-run applies from the next one), then checks it with its detectors; while the AI
+ * chosen in Settings (Codex or Claude) is signed in, a result that passes them goes to it, which checks its meaning against `text` and
  * puts it right if it changed (the correction is the next result, checked by the detectors). Until one passes
  * or maxAttempts is reached; every try starts from `text` itself.
  * With detectOriginal, `text` itself is checked first (attempt 0) by original_text_detectors (none listed: the humanizer's detectors): if it passes every detector, it
@@ -334,35 +334,36 @@ export async function humanize(
       const checks = await Promise.all(detectors.map((d) => check(d, output, signal)));
       if (signal.aborted) break;
       const passed = passedAll(checks);
-      // Each result that passes every detector goes to Codex once: does it keep the original's
-      // meaning? (One detected as AI isn't sent: it's humanized again anyway.) Until Codex answers,
-      // it isn't passed.
-      const askCodex = passed && codexReady();
+      // Each result that passes every detector goes to the AI once: does it keep the original's
+      // meaning? (One detected as AI isn't sent: it's humanized again anyway.) Until it answers,
+      // it isn't passed. ai: its name, read now (a switch mid-run applies from the next result).
+      const ai = aiName();
+      const askAi = passed && (await aiReady());
       const attempt: HumanizeAttempt = {
         attempt: n,
         humanizer: humanizer.name,
         text: output,
         checks,
-        passed: passed && !askCodex,
+        passed: passed && !askAi,
         worst: worstOf(checks),
-        ...(askCodex && { meaning: { same: null, summary: '', changes: [], pending: true } }),
+        ...(askAi && { meaning: { same: null, summary: '', changes: [], by: ai, pending: true } }),
       };
       attempts.push(attempt);
       listeners.onAttempt?.(attempt, maxAttempts);
       step(checks.map(describe).join(', ') || 'no detectors');
-      if (!askCodex) {
+      if (!askAi) {
         if (passed) break;
         continue;
       }
-      step('checking the meaning against the original with Codex…');
-      const { check: meaning, corrected } = await codexMeaning(input, output, signal);
+      step(`checking the meaning against the original with ${ai}…`);
+      const { check: meaning, corrected } = await aiMeaning(input, output, signal);
       if (signal.aborted) {
         attempt.meaning = undefined;
-        attempt.error = 'Stopped before Codex checked its meaning.';
+        attempt.error = `Stopped before ${ai} checked its meaning.`;
         listeners.onAttempt?.(attempt, maxAttempts);
         break;
       }
-      // Same meaning, or Codex couldn't be asked (the detectors' verdict stands): passed.
+      // Same meaning, or the AI couldn't be asked (the detectors' verdict stands): passed.
       if (meaning.same !== false) {
         attempt.meaning = meaning;
         attempt.passed = true;
@@ -374,26 +375,26 @@ export async function humanize(
       if (!corrected) {
         attempt.meaning = meaning;
         listeners.onAttempt?.(attempt, maxAttempts);
-        step("the meaning changed, and Codex couldn't put it right: trying again…");
+        step(`the meaning changed, and ${ai} couldn't put it right: trying again…`);
         continue;
       }
-      // Changed: Codex's correction (the humanizer's wording, the original's meaning) is the next
-      // result, checked by the same detectors (not by Codex again). It counts as one of the tries.
+      // Changed: the AI's correction (the humanizer's wording, the original's meaning) is the next
+      // result, checked by the same detectors (not by the AI again). It counts as one of the tries.
       const from = n++;
       attempt.meaning = { ...meaning, correctedIn: n };
       listeners.onAttempt?.(attempt, maxAttempts);
       const fixed: HumanizeAttempt = {
         attempt: n,
-        humanizer: 'Codex',
+        humanizer: ai,
         text: corrected,
         checks: [],
         passed: false,
         worst: 100,
-        meaning: { same: true, summary: `Result ${from} with its meaning put right by Codex.`, changes: [], correctedFrom: from },
+        meaning: { same: true, summary: `Result ${from} with its meaning put right by ${ai}.`, changes: [], by: ai, correctedFrom: from },
       };
       attempts.push(fixed);
       listeners.onAttempt?.(fixed, maxAttempts);
-      step(`the meaning changed: Codex put it right, checking with ${detectors.length} AI detectors…`);
+      step(`the meaning changed: ${ai} put it right, checking with ${detectors.length} AI detectors…`);
       const fixedChecks = await Promise.all(detectors.map((d) => check(d, corrected, signal)));
       if (signal.aborted) {
         fixed.error = 'Stopped before the AI detectors checked it.';
@@ -404,7 +405,7 @@ export async function humanize(
       fixed.passed = passedAll(fixedChecks);
       fixed.worst = worstOf(fixedChecks);
       listeners.onAttempt?.(fixed, maxAttempts);
-      step(`Codex's correction: ${fixedChecks.map(describe).join(', ') || 'no detectors'}${fixed.passed ? '' : ': humanizing again…'}`);
+      step(`${ai}'s correction: ${fixedChecks.map(describe).join(', ') || 'no detectors'}${fixed.passed ? '' : ': humanizing again…'}`);
       if (fixed.passed) break;
     }
     if (signal.aborted) throw new Error('Stopped.');

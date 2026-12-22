@@ -1,7 +1,9 @@
 import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron';
 import path from 'node:path';
 import { appIcon } from './app-icon';
-import { codexCheck, codexCheckStop, codexLimits, codexLogin, codexLoginCancel, codexLogout, codexOpenLoginUrl, codexSetSource, codexState } from './codex';
+import { aiCheck, aiCheckStop, aiModels, aiSetModel, aiSetProvider, aiState } from './ai';
+import { claudeLimits, claudeLogin, claudeOpenLoginUrl, claudeState } from './claude';
+import { codexLimits, codexLogin, codexLoginCancel, codexLogout, codexOpenLoginUrl, codexSetSource, codexState } from './codex';
 import { hotkeyList, registerHotkeys } from './hotkeys';
 import { watchInvisible, windowFor } from './invisible-prompt';
 import { apiImport, apiRemove, apiSelect, apiState, detect, detectStop, humanize, humanizeStop } from './humanize';
@@ -154,14 +156,28 @@ ipcMain.handle('codex:state', () => codexState());
 ipcMain.handle('codex:limits', answer(codexLimits));
 ipcMain.handle('codex:source', (_event, source: unknown) => codexSetSource(source));
 ipcMain.handle('codex:logout', answer(codexLogout));
-ipcMain.handle('codex:check', answer(codexCheck));
-ipcMain.on('codex:check-stop', () => codexCheckStop());
 ipcMain.handle('codex:login', (event) => {
   const send = (channel: string, ...args: unknown[]) => !event.sender.isDestroyed() && event.sender.send(channel, ...args);
   return answer(() => codexLogin((url) => send('codex:login-url', url)))(event);
 });
 ipcMain.on('codex:login-cancel', () => codexLoginCancel());
 ipcMain.on('codex:open-login-url', () => codexOpenLoginUrl());
+
+// Settings → AI (ai.ts): Codex or Claude, for Check Instructions and the meaning check.
+ipcMain.handle('ai:state', () => aiState());
+ipcMain.handle('ai:provider', (_event, provider: unknown) => aiSetProvider(provider));
+ipcMain.handle('ai:models', answer(aiModels));
+ipcMain.handle('ai:model', (_event, provider: unknown, model: unknown, effort: unknown) => aiSetModel(provider, model, effort));
+ipcMain.handle('ai:check', answer(aiCheck));
+ipcMain.on('ai:check-stop', () => aiCheckStop());
+// Settings → AI → Claude (claude.ts): Claude Code's sign-in on this PC.
+ipcMain.handle('claude:state', () => claudeState());
+ipcMain.handle('claude:login', (event) => {
+  const send = (channel: string, ...args: unknown[]) => !event.sender.isDestroyed() && event.sender.send(channel, ...args);
+  return answer(() => claudeLogin((url) => send('claude:login-url', url)))(event);
+});
+ipcMain.on('claude:open-login-url', () => claudeOpenLoginUrl());
+ipcMain.handle('claude:limits', answer(claudeLimits));
 
 void app.whenReady().then(() => {
   if (!firstCopy) return;

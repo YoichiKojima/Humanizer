@@ -62,14 +62,27 @@ const bridge: DesktopBridge = {
   codexLimits: () => invoke('codex:limits'),
   codexSetSource: (source) => ipcRenderer.invoke('codex:source', source),
   codexLogout: () => invoke('codex:logout'),
-  codexCheck: (instructions, content) => invoke('codex:check', instructions, content),
-  codexCheckStop: () => ipcRenderer.send('codex:check-stop'),
   codexLoginCancel: () => ipcRenderer.send('codex:login-cancel'),
   codexOpenLoginUrl: () => ipcRenderer.send('codex:open-login-url'),
   onCodexLoginUrl: (callback) => {
     const listener = (_event: unknown, url: string) => callback(url);
     ipcRenderer.on('codex:login-url', listener);
     return () => ipcRenderer.removeListener('codex:login-url', listener);
+  },
+  aiState: () => ipcRenderer.invoke('ai:state'),
+  aiSetProvider: (provider) => ipcRenderer.invoke('ai:provider', provider),
+  aiModels: (provider) => invoke('ai:models', provider),
+  aiSetModel: (provider, model, effort) => ipcRenderer.invoke('ai:model', provider, model, effort),
+  aiCheck: (instructions, content) => invoke('ai:check', instructions, content),
+  aiCheckStop: () => ipcRenderer.send('ai:check-stop'),
+  claudeState: () => ipcRenderer.invoke('claude:state'),
+  claudeLogin: () => invoke('claude:login'),
+  claudeOpenLoginUrl: () => ipcRenderer.send('claude:open-login-url'),
+  claudeLimits: () => invoke('claude:limits'),
+  onClaudeLoginUrl: (callback) => {
+    const listener = (_event: unknown, url: string) => callback(url);
+    ipcRenderer.on('claude:login-url', listener);
+    return () => ipcRenderer.removeListener('claude:login-url', listener);
   },
 };
 

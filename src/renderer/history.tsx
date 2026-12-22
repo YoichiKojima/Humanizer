@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, ChevronRight, Download, History, Trash2 } from 'lucide-react';
 import { bestOf, type HumanizeRun } from './result-modal';
-import { cn } from './utils';
+import { cn, dialogClass, primaryButton, secondaryButton } from './utils';
 
 // Every Humanize run that got a result, newest first, in localStorage. A run carried on with
 // Continue stays one entry. Opening one shows it in the result window again (where Continue works too).
@@ -98,6 +98,14 @@ function useHistory(): SavedRun[] {
 
 export function HistoryView({ onBack, onOpen }: { onBack: () => void; onOpen: (run: SavedRun) => void }) {
   const list = useHistory();
+  const [confirming, setConfirming] = useState(false);
+  // Escape cancels the confirmation, while it's on screen.
+  useEffect(() => {
+    if (!confirming) return;
+    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && setConfirming(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirming]);
   const [settings] = useHistorySettings();
   return (
     <main className="flex w-full flex-col gap-4 p-4">
@@ -125,7 +133,7 @@ export function HistoryView({ onBack, onOpen }: { onBack: () => void; onOpen: (r
             {list.length > 0 && (
               <button
                 type="button"
-                onClick={() => confirm('Clear all history?') && store([])}
+                onClick={() => setConfirming(true)}
                 className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
               >
                 <Trash2 className="size-3.5" aria-hidden />
@@ -135,6 +143,31 @@ export function HistoryView({ onBack, onOpen }: { onBack: () => void; onOpen: (r
           </div>
         </div>
       </header>
+      {confirming && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-background/70 p-4" onMouseDown={() => setConfirming(false)}>
+          <div role="alertdialog" aria-modal="true" aria-labelledby="clear-history-title" className={cn(dialogClass, 'w-full max-w-sm p-4')} onMouseDown={(event) => event.stopPropagation()}>
+            <h2 id="clear-history-title" className="text-sm font-semibold">
+              Clear all history?
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">Every saved run is removed from this computer. This can't be undone.</p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" autoFocus onClick={() => setConfirming(false)} className={secondaryButton}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirming(false);
+                  store([]);
+                }}
+                className={cn(primaryButton, 'bg-destructive text-white hover:bg-destructive/80')}
+              >
+                Clear all
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {list.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-xl bg-card px-4 py-10 text-center ring-1 ring-foreground/10">
           <History className="size-6 text-muted-foreground" aria-hidden />

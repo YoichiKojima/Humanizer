@@ -59,17 +59,50 @@ export type DesktopBridge = {
   codexSetSource: (source: CodexSource) => Promise<CodexState>;
   /** Signs Humanizer out: stops using this PC's Codex (~/.codex stays signed in), or signs its own login out. */
   codexLogout: () => Promise<CodexState>;
-  /** Check Instructions: Codex says, rule by rule, whether `content` follows `instructions`. */
-  codexCheck: (instructions: string, content: string) => Promise<InstructionCheck>;
-  /** Stops the check in progress: codexCheck() then rejects with "Stopped.". */
-  codexCheckStop: () => void;
   /** Stops the sign-in in progress: codexLogin() then rejects with "Sign-in cancelled.". */
   codexLoginCancel: () => void;
   /** Opens the sign-in page again, if the browser didn't open. */
   codexOpenLoginUrl: () => void;
   /** The sign-in page's address, once `codex login` gives it. Returns an unsubscribe. */
   onCodexLoginUrl: (callback: (url: string) => void) => () => void;
+  /** Settings → AI: which AI checks Instructions and meaning (electron/ai.ts), and whether it can be asked now. */
+  aiState: () => Promise<AiState>;
+  aiSetProvider: (provider: AiProvider) => Promise<AiState>;
+  /** The models `provider` offers (Codex: asked of it, a few seconds). Rejects with why not. */
+  aiModels: (provider: AiProvider) => Promise<AiModel[]>;
+  /** Picks `provider`'s model and reasoning effort; '': the default. */
+  aiSetModel: (provider: AiProvider, model: string, effort: string) => Promise<AiState>;
+  /** Check Instructions: the chosen AI says, rule by rule, whether `content` follows `instructions`. */
+  aiCheck: (instructions: string, content: string) => Promise<InstructionCheck>;
+  /** Stops the check in progress: aiCheck() then rejects with "Stopped.". */
+  aiCheckStop: () => void;
+  /** Settings → AI → Claude: whether Claude Code is installed and signed in on this PC (electron/claude.ts). */
+  claudeState: () => Promise<ClaudeState>;
+  /** Runs `claude auth login` (without opening the browser); resolves once signed in. Rejects with why not. */
+  claudeLogin: () => Promise<ClaudeState>;
+  /** Opens the sign-in page in the browser. */
+  claudeOpenLoginUrl: () => void;
+  /** The Claude plan's 5-hour and weekly usage (a one-word Haiku request; a few seconds). Rejects without a subscription. */
+  claudeLimits: () => Promise<CodexLimits>;
+  /** The sign-in page's address, once `claude auth login` gives it. Returns an unsubscribe. */
+  onClaudeLoginUrl: (callback: (url: string) => void) => () => void;
 };
+
+/** none: No AI, nothing is checked. */
+export type AiProvider = 'codex' | 'claude' | 'none';
+/** ready: the chosen provider is installed and signed in. model, effort: its chosen ones (none: the default). */
+export type AiState = { provider: AiProvider; ready: boolean; model?: string; effort?: string };
+/**
+ * One model to pick: id, as the CLI takes it; label, as shown. isDefault: the provider's default.
+ * efforts: the reasoning efforts it takes, defaultEffort its own.
+ */
+export type AiModel = { id: string; label: string; description?: string; isDefault?: boolean; efforts: string[]; defaultEffort?: string };
+/**
+ * Claude Code's sign-in on this PC, never its tokens. cli: the program's path, or null when it isn't
+ * installed. method: a Claude subscription, or an API key; plan: "pro", "max", ….
+ * signingIn: `claude auth login` is running; loginUrl: its sign-in page, once known.
+ */
+export type ClaudeState = { signedIn: boolean; cli: string | null; method?: 'subscription' | 'apikey'; email?: string; plan?: string; signingIn: boolean; loginUrl?: string };
 
 /** pc: this PC's Codex (~/.codex); custom: the app's own sign-in, for another account; none: signed out of Humanizer. */
 export type CodexSource = 'pc' | 'custom' | 'none';
@@ -105,18 +138,18 @@ export type DetectorCheck = {
   response?: string;
 };
 /**
- * Codex's verdict on whether a result keeps the original's meaning (electron/codex.ts). same: null
- * when Codex couldn't be asked (error says why); changes: each place the meaning changed.
- */
-/**
- * pending: Codex is still reading it (the attempt doesn't count as passed until it answers).
- * correctedIn: the result Codex's corrected text (the humanizer's wording, the original's meaning)
- * became. correctedFrom: this result is Codex's correction of that one.
+ * The AI's verdict (Codex or Claude, electron/ai.ts) on whether a result keeps the original's
+ * meaning. same: null when it couldn't be asked (error says why); changes: each place the meaning
+ * changed. by: the AI that answered ("Codex" or "Claude"; none in older history: Codex).
+ * pending: it's still reading it (the attempt doesn't count as passed until it answers).
+ * correctedIn: the result its corrected text (the humanizer's wording, the original's meaning)
+ * became. correctedFrom: this result is its correction of that one.
  */
 export type MeaningCheck = {
   same: boolean | null;
   summary: string;
   changes: { original: string; rewrite: string; problem: string }[];
+  by?: string;
   error?: string;
   pending?: boolean;
   correctedIn?: number;
@@ -131,7 +164,7 @@ export type HumanizeAttempt = {
   humanizer?: string;
   text: string;
   checks: DetectorCheck[];
-  /** Codex's meaning check: each result that passed every detector, while Codex is signed in. */
+  /** The AI's meaning check: each result that passed every detector, while the chosen AI is signed in. */
   meaning?: MeaningCheck;
   /** Every detector passed, and the meaning wasn't lost. */
   passed: boolean;
@@ -148,6 +181,6 @@ export type CodexLimitWindow = { label: string; usedPercent: number; resetsAt: n
 /** allowed: whether the plan can be used now (null: unknown). plan: "plus", "pro", …. */
 export type CodexLimits = { plan: string | null; allowed: boolean | null; windows: CodexLimitWindow[] };
 
-/** Check Instructions (electron/codex.ts): each rule of the Instructions, and whether the Content follows it. */
+/** Check Instructions (electron/ai.ts): each rule of the Instructions, and whether the Content follows it. */
 export type InstructionRule = { rule: string; passed: boolean; note: string };
 export type InstructionCheck = { passed: boolean; summary: string; rules: InstructionRule[] };

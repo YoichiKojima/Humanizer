@@ -4,10 +4,11 @@ import type { InstructionCheck } from '../desktop';
 import { ThinScroll } from './result-modal';
 import { cn, secondaryButton } from './utils';
 
-// The window of Check Instructions: Codex (ChatGPT) reads the Instructions and the Content text and
+// The window of Check Instructions: the chosen AI (Codex or Claude) reads the Instructions and the Content text and
 // says, rule by rule, whether the text follows them. It covers the page as the Detect AI window does.
 
-export type InstructionChecking = { instructions: string; text: string; status: 'running' | 'done'; result?: InstructionCheck; error?: string };
+/** by: the AI asked ("Codex" or "Claude"). */
+export type InstructionChecking = { instructions: string; text: string; status: 'running' | 'done'; by: string; result?: InstructionCheck; error?: string };
 
 export function InstructionsPanel({ checking, onAgain, onClose }: { checking: InstructionChecking | null; onAgain: () => void; onClose: () => void }) {
   const panel = useRef<HTMLElement>(null);
@@ -41,7 +42,7 @@ export function InstructionsPanel({ checking, onAgain, onClose }: { checking: In
               {running ? 'Checking Instructions…' : 'Instructions check'}
             </h2>
             {running ? (
-              <p className="mt-0.5 text-xs text-muted-foreground">Codex is reading the Content against each rule. This takes a few seconds.</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">{checking.by} is reading the Content against each rule. This takes a few seconds.</p>
             ) : error ? (
               <p className="mt-0.5 flex items-start gap-1.5 text-xs font-medium text-destructive">
                 <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
@@ -103,8 +104,8 @@ export function InstructionsPanel({ checking, onAgain, onClose }: { checking: In
                 </ul>
               </ThinScroll>
             ) : running ? (
-              // Placeholders for the rules while Codex reads.
-              <ul className="flex flex-col gap-2" aria-label="Waiting for Codex">
+              // Placeholders for the rules while the AI reads.
+              <ul className="flex flex-col gap-2" aria-label={`Waiting for ${checking.by}`}>
                 {[0, 1, 2].map((row) => (
                   <li key={row} className="flex animate-pulse items-start gap-2.5 rounded-lg border border-border px-3 py-2.5">
                     <span className="mt-0.5 size-4 shrink-0 rounded-full bg-muted" />

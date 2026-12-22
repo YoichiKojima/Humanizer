@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
 /** A Settings section that can be opened to (scrolled to and highlighted). */
-export type SettingsTarget = 'api' | 'codex';
+export type SettingsTarget = 'api' | 'ai';
 import { ArrowLeft, Pin } from 'lucide-react';
 import type { HotkeyInfo, TrayMode } from '../desktop';
-import { CodexLimits, CodexSetting } from './codex-setting';
+import { AiSetting, ModelSelect, useAiProvider } from './ai-setting';
+import { CodexLimits } from './codex-setting';
 import { GhostIcon, OpacityRange } from './controls';
 import { HISTORY_MAX_LIMIT, useHistorySettings } from './history';
 import { HumanizeApiSetting } from './humanize-api';
@@ -277,6 +278,33 @@ function HistorySetting() {
   );
 }
 
+/** Settings → AI: Codex or Claude, and its sign-in; its plan's usage limits and its model at the right. */
+function AiSection({ highlight }: { highlight: boolean }) {
+  const [provider, setProvider] = useAiProvider();
+  return (
+    <Section
+      id="settings-ai"
+      highlight={highlight}
+      title="AI"
+      description="Checks Instructions, and whether each result keeps the original's meaning."
+      aside={
+        provider && provider !== 'none' ? (
+          <div className="flex w-full flex-col gap-4 @sm:w-44">
+            <CodexLimits key={provider} provider={provider} />
+            <ModelSelect key={`model-${provider}`} provider={provider} />
+          </div>
+        ) : undefined
+      }
+    >
+      {provider ? (
+        <AiSetting provider={provider} onChange={setProvider} />
+      ) : (
+        <p className="text-xs text-muted-foreground">Loading…</p>
+      )}
+    </Section>
+  );
+}
+
 /** target: the section to scroll to and highlight for a moment (from "Open Settings" elsewhere). */
 export function SettingsView({ onBack, target }: { onBack: () => void; target?: SettingsTarget | null }) {
   const [highlight, setHighlight] = useState<SettingsTarget | null>(null);
@@ -311,9 +339,7 @@ export function SettingsView({ onBack, target }: { onBack: () => void; target?: 
         <HumanizeApiSetting />
       </Section>
 
-      <Section id="settings-codex" highlight={highlight === 'codex'} title="Codex" description="The ChatGPT account Humanizer uses through Codex." aside={<CodexLimits />}>
-        <CodexSetting />
-      </Section>
+      <AiSection highlight={highlight === 'ai'} />
 
       <Section title="History" description="Humanize runs, with all their results, kept on this computer. Open them from the history button in the toolbar.">
         <HistorySetting />
