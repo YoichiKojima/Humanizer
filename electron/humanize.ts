@@ -1,0 +1,307 @@
+import { app, net } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ApiState, DetectorCheck, HumanizeAttempt, HumanizeReport, HumanizeResult } from '../src/desktop';
+
+// The Humanize API: every API is described in one JSON (humanizer.api.json; see
+// humanizer.api.example.json), imported in Settings:
+//   { maxAttempts, humanizers: [{ name, url, headers?, body, result, timeoutSeconds?, detectors? }], detectors: [...] }
+// A humanizer's "detectors" lists the detectors (by name) that check its results; without it, all do.
+// Settings picks one of the humanizers by name. The Humanize button sends the Content text to it,
+// checks the result with every detector, and tries again (on the original text) until all pass,
+// up to maxAttempts times. An imported file is read again on every run, so edits to it apply at once.
+//
+// Requests go through Chromium's network stack (net.fetch): GPTinf sits behind Cloudflare, which
+// turns Node's fetch away (403 "Just a moment...") but lets Chromium through.
+
+type Api = { url: string; method?: string; headers?: Record<string, string>; body?: unknown; timeoutSeconds?: number };
+/** result: a path into the JSON answer ("result[*].text"). */
+/** detectors: the names of the detectors that check its results (none given: every detector). */
+type Humanizer = Api & { name: string; result?: string; detectors?: string[] };
+/** score: a path into the answer; scoreIs: "ai" (% AI, lower is better) or "human"; pass: { below } or { above }. */
+/** scale: what the score is multiplied by first (100 for a 0–1 score), so it reads as a percent; pass is in those units. */
+type Detector = Api & { name: string; score: string; scoreIs?: 'ai' | 'human'; scale?: number; pass: { below?: number; above?: number }; enabled?: boolean };
+type Config = { maxAttempts: number; humanizers: Humanizer[]; detectors: Detector[] };
+
+/** What's saved (userData/api.json): the imported file's path, or the pasted JSON; and the humanizer picked. */
+type Saved = { path?: string; json?: string; humanizer?: string };
+
+const file = () => path.join(app.getPath('userData'), 'api.json');
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function readSaved(): Saved {
+  try {
+    const saved = JSON.parse(fs.readFileSync(file(), 'utf8'));
+    if (isRecord(saved)) return saved as Saved;
+  } catch {
+    // Nothing imported yet.
+  }
+  return {};
+}
+
+function writeSaved(saved: Saved): void {
+  fs.mkdirSync(path.dirname(file()), { recursive: true });
+  fs.writeFileSync(file(), JSON.stringify(saved, null, 2));
+}
+
+function parseConfig(text: string): Config {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`Not valid JSON: ${(error as Error).message}`);
+  }
+  if (!isRecord(json)) throw new Error('Expected a JSON object.');
+  const humanizers = Array.isArray(json.humanizers) ? json.humanizers : [];
+  if (humanizers.length === 0) throw new Error('It needs "humanizers": a list of { "name", "url", "body", "result" }.');
+  const names = new Set<string>();
+  for (const h of humanizers) {
+    if (!isRecord(h) || typeof h.name !== 'string' || !h.name.trim() || typeof h.url !== 'string') throw new Error(`Each humanizer needs a "name" and a "url" (${JSON.stringify(h).slice(0, 80)}).`);
+    if (names.has(h.name)) throw new Error(`Two humanizers are named "${h.name}".`);
+    names.add(h.name);
+  }
+  const all = (Array.isArray(json.detectors) ? json.detectors : []).filter(isRecord) as Detector[];
+  for (const h of humanizers as Humanizer[]) {
+    if (h.detectors === undefined) continue;
+    if (!Array.isArray(h.detectors) || !h.detectors.every((name) => typeof name === 'string')) throw new Error(`Humanizer "${h.name}": "detectors" must be a list of detector names.`);
+    const unknown = h.detectors.find((name) => !all.some((d) => d.name === name));
+    if (unknown) throw new Error(`Humanizer "${h.name}" lists a detector "${unknown}", but no detector has that name.`);
+  }
+  const detectors = all.filter((d) => d.enabled !== false);
+  for (const d of detectors) {
+    if (d.scale !== undefined && (typeof d.scale !== 'number' || !Number.isFinite(d.scale) || d.scale <= 0)) throw new Error(`Detector "${d.name}": "scale" must be a positive number.`);
+    if (!d.name || !d.url || !d.score) throw new Error(`Each detector needs "name", "url" and "score" (${JSON.stringify(d).slice(0, 80)}).`);
+    if (typeof d.pass?.below !== 'number' && typeof d.pass?.above !== 'number') throw new Error(`Detector "${d.name}" needs "pass": { "below": n } or { "above": n }.`);
+  }
+  const max = Number(json.maxAttempts);
+  return { maxAttempts: Number.isFinite(max) ? Math.min(100, Math.max(1, Math.round(max))) : 10, humanizers: humanizers as Humanizer[], detectors };
+}
+
+/** The detectors that check a humanizer's results: those it lists (if enabled), else all. */
+function detectorsFor(config: Config, humanizer?: Humanizer): Detector[] {
+  const names = humanizer?.detectors;
+  return names ? config.detectors.filter((d) => names.includes(d.name)) : config.detectors;
+}
+
+/** The config as it is now: the imported file read again, or the pasted JSON. */
+function readConfig(saved: Saved): Config {
+  if (saved.path) {
+    let text: string;
+    try {
+      text = fs.readFileSync(saved.path, 'utf8');
+    } catch (error) {
+      throw new Error(`Couldn't read ${saved.path}: ${(error as Error).message}. Import the API JSON again in Settings.`);
+    }
+    return parseConfig(text);
+  }
+  if (saved.json) return parseConfig(saved.json);
+  throw new Error('Import the API JSON in Settings first.');
+}
+
+function stateOf(saved: Saved): ApiState {
+  if (!saved.path && !saved.json) return { humanizers: [], detectors: [] };
+  try {
+    const config = readConfig(saved);
+    return {
+      source: saved.path ?? 'pasted',
+      humanizers: config.humanizers.map((h) => h.name),
+      humanizer: saved.humanizer,
+      detectors: detectorsFor(config, config.humanizers.find((h) => h.name === saved.humanizer)).map((d) => d.name),
+      maxAttempts: config.maxAttempts,
+    };
+  } catch (error) {
+    return { source: saved.path ?? 'pasted', humanizers: [], detectors: [], humanizer: saved.humanizer, error: (error as Error).message };
+  }
+}
+
+export const apiState = (): ApiState => stateOf(readSaved());
+
+/** Settings → Import: the JSON's text, and the file it came from (read again on every run). */
+export function apiImport(text: unknown, sourcePath?: unknown): ApiState {
+  if (typeof text !== 'string') throw new Error('Nothing to import.');
+  const config = parseConfig(text);
+  const old = readSaved();
+  const names = config.humanizers.map((h) => h.name);
+  const humanizer = old.humanizer && names.includes(old.humanizer) ? old.humanizer : names[0];
+  const saved: Saved = typeof sourcePath === 'string' && sourcePath ? { path: sourcePath, humanizer } : { json: text, humanizer };
+  writeSaved(saved);
+  return stateOf(saved);
+}
+
+export function apiRemove(): ApiState {
+  writeSaved({});
+  return stateOf({});
+}
+
+/** Settings → which humanizer, by name. */
+export function apiSelect(name: unknown): ApiState {
+  const saved = readSaved();
+  saved.humanizer = typeof name === 'string' && name ? name : undefined;
+  writeSaved(saved);
+  return stateOf(saved);
+}
+
+// ---- Calling the APIs ----
+
+/** `body` with every "{{text}}" in its strings replaced. */
+function fill(body: unknown, text: string): unknown {
+  if (typeof body === 'string') return body.replaceAll('{{text}}', text);
+  if (Array.isArray(body)) return body.map((item) => fill(item, text));
+  if (isRecord(body)) return Object.fromEntries(Object.entries(body).map(([k, v]) => [k, fill(v, text)]));
+  return body;
+}
+
+/** The values at `path` ("a.b", "list[*].text", "list[0].x"): a list, as [*] can give many. */
+function pick(json: unknown, at: string): unknown[] {
+  let values: unknown[] = [json];
+  for (const part of at.split('.')) {
+    const match = /^([^[\]]*)((?:\[(?:\*|\d+)\])*)$/.exec(part);
+    if (!match) throw new Error(`bad path "${at}"`);
+    const [, key, indexes] = match;
+    if (key) values = values.map((v) => (isRecord(v) ? v[key] : undefined));
+    for (const [, index] of indexes.matchAll(/\[(\*|\d+)\]/g)) {
+      values = index === '*' ? values.flatMap((v) => (Array.isArray(v) ? v : [])) : values.map((v) => (Array.isArray(v) ? v[Number(index)] : undefined));
+    }
+  }
+  return values.filter((v) => v !== undefined && v !== null);
+}
+
+/** The answer's body as shown in the app: JSON pretty-printed, anything else as it came (capped). */
+function shown(status: number, raw: string, json: unknown): string {
+  const body = json === undefined ? raw : JSON.stringify(json, null, 2);
+  return `HTTP ${status}\n${body.length > 20_000 ? `${body.slice(0, 20_000)}\n…` : body}`;
+}
+
+/** `seen` hears the whole answer (status and body), whatever it is. */
+async function call(api: Api, text: string, signal: AbortSignal, seen?: (response: string) => void): Promise<unknown> {
+  const method = api.method ?? 'POST';
+  const response = await net.fetch(api.url, {
+    method,
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...api.headers },
+    body: method === 'GET' ? undefined : JSON.stringify(fill(api.body ?? { text: '{{text}}' }, text)),
+    signal: AbortSignal.any([signal, AbortSignal.timeout((api.timeoutSeconds ?? 120) * 1000)]),
+  });
+  const raw = await response.text();
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    json = undefined;
+  }
+  seen?.(shown(response.status, raw, json));
+  if (!response.ok) {
+    const detail = isRecord(json) ? (json.message ?? json.error ?? json.detail) : raw.replace(/\s+/g, ' ').slice(0, 160);
+    throw new Error(`HTTP ${response.status}${detail ? `: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`);
+  }
+  if (json === undefined) throw new Error(`not JSON: ${raw.slice(0, 120)}`);
+  return json;
+}
+
+async function humanizeOnce(api: Humanizer, text: string, signal: AbortSignal): Promise<string> {
+  const parts = pick(await call(api, text, signal), api.result ?? 'text').filter((v): v is string => typeof v === 'string');
+  const out = parts.join('\n\n').trim();
+  if (!out) throw new Error(`no text at "${api.result ?? 'text'}" in the answer`);
+  return out;
+}
+
+const round = (n: number) => Math.round(n * 100) / 100;
+
+/** One detector's verdict. aiPercent: lower is better. passed: null when it couldn't be asked (skipped). */
+async function check(detector: Detector, text: string, signal: AbortSignal): Promise<DetectorCheck> {
+  const base = { name: detector.name, scoreIs: detector.scoreIs === 'human' ? ('human' as const) : ('ai' as const), pass: detector.pass };
+  let response: string | undefined;
+  try {
+    const [value] = pick(await call(detector, text, signal, (r) => (response = r)), detector.score);
+    const read = typeof value === 'string' ? Number(value) : value;
+    if (typeof read !== 'number' || !Number.isFinite(read)) throw new Error(`no number at "${detector.score}" in the answer`);
+    const score = read * (detector.scale ?? 1);
+    const passed = typeof detector.pass.below === 'number' ? score < detector.pass.below : score > detector.pass.above!;
+    const aiPercent = base.scoreIs === 'human' ? 100 - score : score;
+    return { ...base, score: round(score), aiPercent: round(aiPercent), passed, response };
+  } catch (error) {
+    return { ...base, score: null, aiPercent: null, passed: null, error: (error as Error).message ?? String(error), response };
+  }
+}
+
+const describe = (c: DetectorCheck) => (c.passed === null ? `${c.name} skipped` : `${c.name} ${c.score}${c.scoreIs === 'human' ? '% human' : '% AI'} ${c.passed ? '✓' : '✗'}`);
+
+/** Passed: every detector that answered passed, and at least one answered (or there are none). */
+const passedAll = (checks: DetectorCheck[]) => checks.length === 0 || (checks.some((c) => c.passed !== null) && checks.every((c) => c.passed !== false));
+
+/** How an attempt ranks when none pass: its worst answering detector (none answering: 100). */
+function worstOf(checks: DetectorCheck[]): number {
+  const answered = checks.filter((c) => c.aiPercent !== null).map((c) => c.aiPercent!);
+  return answered.length ? Math.max(...answered) : 100;
+}
+
+// ---- The run ----
+
+// The run in progress (one at a time): Stop aborts it, its requests in flight too.
+let running: AbortController | null = null;
+
+export function humanizeStop(): void {
+  running?.abort();
+}
+
+/**
+ * The Humanize button: humanizes `text` with the chosen humanizer, then checks it with every
+ * detector, until all pass or maxAttempts is reached; every try starts from `text` itself.
+ * Answers with the first that passed, else the lowest-scoring, and a report of every try.
+ * `onProgress` hears what it's doing; `onAttempt`, each result as it's checked.
+ * Stopped (humanizeStop), it rejects with "Stopped." (the results so far came through onAttempt).
+ */
+export async function humanize(
+  text: unknown,
+  listeners: { onProgress?: (message: string) => void; onAttempt?: (attempt: HumanizeAttempt, maxAttempts: number) => void } = {},
+): Promise<HumanizeResult> {
+  if (typeof text !== 'string' || !text.trim()) throw new Error('Type some Content first.');
+  const saved = readSaved();
+  const config = readConfig(saved);
+  const humanizer = config.humanizers.find((h) => h.name === saved.humanizer);
+  if (!humanizer) throw new Error(saved.humanizer ? `No humanizer named "${saved.humanizer}" in the API JSON. Pick one in Settings.` : 'Pick a humanizer in Settings first.');
+
+  running?.abort();
+  const controller = new AbortController();
+  running = controller;
+  const { signal } = controller;
+  const { maxAttempts } = config;
+  const detectors = detectorsFor(config, humanizer);
+  const input = text.trim();
+  const attempts: HumanizeAttempt[] = [];
+  try {
+    for (let n = 1; n <= maxAttempts; n++) {
+      if (signal.aborted) break;
+      const step = (message: string) => listeners.onProgress?.(`Attempt ${n}/${maxAttempts}: ${message}`);
+      step(`humanizing with ${humanizer.name}…`);
+      let output: string;
+      try {
+        output = await humanizeOnce(humanizer, input, signal);
+      } catch (error) {
+        if (signal.aborted) break;
+        // The first one failing is the run failing; later, the best so far is still an answer.
+        const message = `${humanizer.name}: ${(error as Error).message ?? error}`;
+        if (attempts.length === 0) throw new Error(message);
+        const failed: HumanizeAttempt = { attempt: n, humanizer: humanizer.name, text: '', checks: [], passed: false, worst: 100, error: message };
+        attempts.push(failed);
+        listeners.onAttempt?.(failed, maxAttempts);
+        break;
+      }
+      step(`checking with ${detectors.length} AI detectors…`);
+      const checks = await Promise.all(detectors.map((d) => check(d, output, signal)));
+      if (signal.aborted) break;
+      const passed = passedAll(checks);
+      const attempt: HumanizeAttempt = { attempt: n, humanizer: humanizer.name, text: output, checks, passed, worst: worstOf(checks) };
+      attempts.push(attempt);
+      listeners.onAttempt?.(attempt, maxAttempts);
+      step(checks.map(describe).join(', ') || 'no detectors');
+      if (passed) break;
+    }
+    if (signal.aborted) throw new Error('Stopped.');
+    const scored = attempts.filter((a) => a.text);
+    const best = scored.find((a) => a.passed) ?? scored.reduce((a, b) => (b.worst < a.worst ? b : a));
+    const report: HumanizeReport = { passed: best.passed, chosen: best.attempt, maxAttempts, original: input, text: best.text, attempts };
+    return { text: best.text, report };
+  } finally {
+    if (running === controller) running = null;
+  }
+}

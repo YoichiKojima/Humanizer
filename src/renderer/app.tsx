@@ -1,0 +1,611 @@
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import { Check, ChevronDown, ClipboardPaste, History, Info, Loader2, Minus, Pin, Power, Settings, TriangleAlert, WandSparkles, X } from 'lucide-react';
+import { GhostIcon, OpacityRange } from './controls';
+import { HistoryView, saveRun, type SavedRun } from './history';
+import { CONFIRM_NEVER_TRAY, SettingsView, TRAY_MODE_CHANGED } from './settings-view';
+import { bestOf, ResultModal } from './result-modal';
+import type { ApiState } from '../desktop';
+import { ThemePicker, useDismiss } from './theme';
+import { cn, dialogClass, primaryButton, secondaryButton } from './utils';
+import { useGhost, useOpacity, usePinned } from './window-look';
+
+type Page = 'main' | 'history' | 'settings';
+
+/**
+ * The window: a title bar (drag it to move the window) with pin, minimize and close at its right
+ * (macOS: the native traffic lights instead); under it a toolbar with the ghost and opacity pill
+ * at the left and the theme and Settings buttons at the right; then the page.
+ */
+export function App() {
+  const [page, setPage] = useState<Page>('main');
+  const settingsOpen = page === 'settings';
+  const historyOpen = page === 'history';
+  // A run picked in History, for the main page to show.
+  const [reopen, setReopen] = useState<SavedRun | null>(null);
+  return (
+    <>
+      <header id="titlebar" className="titlebar relative flex h-9 shrink-0 items-center gap-2 border-b border-border/60 bg-background text-foreground select-none">
+        <span className="flex items-center gap-1.5 text-sm font-semibold">
+          <span className="grid size-4.5 place-items-center rounded-md bg-gradient-primary text-[10px] font-black text-primary-foreground">H</span>
+          Humanizer
+        </span>
+        {!window.desktop.nativeWindowButtons && <WindowButtons />}
+      </header>
+
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-4">
+        {(window.desktop.ghostSupported || window.desktop.opacitySupported) && (
+          // One pill for how the window shows: ghost mode, and the opacity slider that opens beside it on hover or focus.
+          <div className="group/look relative flex h-9.5 items-center rounded-full border border-border bg-card/60 p-1">
+            {window.desktop.ghostSupported && <GhostButton />}
+            {window.desktop.opacitySupported && <OpacitySlider />}
+          </div>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={historyOpen}
+            aria-label="History"
+            title="History"
+            onClick={() => setPage(historyOpen ? 'main' : 'history')}
+            className="inline-flex size-9.5 items-center justify-center rounded-full border border-border bg-card/60 text-foreground transition hover:bg-accent aria-pressed:bg-accent"
+          >
+            <History className="size-4" aria-hidden />
+          </button>
+          <ThemePicker />
+          <button
+            type="button"
+            aria-pressed={settingsOpen}
+            aria-label="Settings"
+            title="Settings"
+            onClick={() => setPage(settingsOpen ? 'main' : 'settings')}
+            className="inline-flex size-9.5 items-center justify-center rounded-full border border-border bg-card/60 text-foreground transition hover:bg-accent aria-pressed:bg-accent"
+          >
+            <Settings className="size-4" aria-hidden />
+          </button>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {settingsOpen && <SettingsView onBack={() => setPage('main')} />}
+        {historyOpen && (
+          <HistoryView
+            onBack={() => setPage('main')}
+            onOpen={(run) => {
+              setReopen(run);
+              setPage('main');
+            }}
+          />
+        )}
+        {/* Kept mounted on the other pages, so a run goes on (and is followed) while they're open. */}
+        <div className={cn('relative h-full', page !== 'main' && 'hidden')}>
+          <MainView active={page === 'main'} onOpenSettings={() => setPage('settings')} reopen={reopen} onReopened={() => setReopen(null)} />
+        </div>
+      </div>
+      {window.desktop.trayPlatform && <NeverTrayDialog />}
+    </>
+  );
+}
+
+/** Text kept between runs, in localStorage. */
+function useStoredText(key: string): [string, (text: string) => void] {
+  const [text, setText] = useState(() => localStorage.getItem(key) ?? '');
+  return [
+    text,
+    (next) => {
+      setText(next);
+      localStorage.setItem(key, next);
+    },
+  ];
+}
+
+/**
+ * The dashboard: Technical and Content, with Humanize on the seam between them. Humanize opens
+ * the result window at once and sends the Content text to the tool set up in Settings → Humanize
+ * API; the window follows the run live (results as they come, the best so far, Stop). Content is
+ * left as it was: the result is copied from the window. Closing the window only hides it: while
+ * the run goes on the button reads "Humanizing (results)…" and shows it again.
+ * Once it has ended, Continue runs more rounds on the original text, adding to the same results.
+ * Technical is shown but disabled for now.
+ */
+function MainView({ active, onOpenSettings, reopen, onReopened }: { active: boolean; onOpenSettings: () => void; reopen: SavedRun | null; onReopened: () => void }) {
+  const [technical, setTechnical] = useStoredText('hz-text-technical');
+  const [content, setContent] = useStoredText('hz-text-content');
+  const [error, setError] = useState<string | null>(null);
+  // The latest run, live or ended; null: none to show.
+  const [run, setRun] = useState<SavedRun | null>(null);
+  // Whether the result window is open. Its × only hides it: the run goes on.
+  const [shown, setShown] = useState(false);
+  // The live run, for the IPC listeners.
+  const live = useRef<SavedRun | null>(null);
+  const busy = run?.status === 'running' || run?.status === 'stopping';
+
+  const update = (change: (run: SavedRun) => SavedRun) => {
+    if (!live.current) return;
+    live.current = change(live.current);
+    setRun(live.current);
+  };
+
+  useEffect(() => window.desktop.onHumanizeProgress((message) => update((r) => ({ ...r, progress: message }))), []);
+  useEffect(
+    () =>
+      window.desktop.onHumanizeAttempt((attempt, maxAttempts) =>
+        update((r) => {
+          // A continued run counts on from the results before it.
+          const numbered = { ...attempt, attempt: attempt.attempt + r.offset };
+          return { ...r, attempts: [...r.attempts.filter((a) => a.attempt !== numbered.attempt), numbered], maxAttempts: maxAttempts ? r.offset + maxAttempts : r.maxAttempts };
+        }),
+      ),
+    [],
+  );
+
+  // A run picked in History: shown in the result window (a live run, if any, is shown instead).
+  useEffect(() => {
+    if (!reopen) return;
+    if (!live.current) setRun(reopen);
+    setShown(true);
+    onReopened();
+  }, [reopen]);
+
+  /** Humanize the Content text; or, given the run that ended, run more rounds on its original text. */
+  async function humanize(from?: SavedRun) {
+    if (live.current || (!from && !content.trim())) return;
+    setError(null);
+    const original = from?.original ?? content;
+    const before = from?.attempts ?? [];
+    const offset = before.reduce((last, a) => Math.max(last, a.attempt), 0);
+    // Every round humanizes the original text, a continued run too.
+    const input = original;
+    // Continue carries on the same run, and so the same history entry.
+    live.current = { id: from?.id ?? crypto.randomUUID(), startedAt: from?.startedAt ?? Date.now(), original, attempts: before, offset, status: 'running', maxAttempts: from?.maxAttempts };
+    setRun(live.current);
+    setShown(true);
+    try {
+      const value = await window.desktop.humanize(input);
+      const report = value.report;
+      update((r) => ({
+        ...r,
+        status: 'done',
+        attempts: report ? [...before, ...report.attempts.map((a) => ({ ...a, attempt: a.attempt + offset }))] : r.attempts,
+        maxAttempts: report ? offset + report.maxAttempts : r.maxAttempts,
+      }));
+      if (live.current) saveRun(live.current);
+      // Ended while hidden: show how it went.
+      setShown(true);
+    } catch (err) {
+      const message = (err as Error).message;
+      const stopped = message === 'Stopped.' || message === 'Stopped before any result.';
+      const best = live.current && bestOf(live.current.attempts);
+      if (best) {
+        // Stopped (or failed) after some results: the best of them is the answer.
+        update((r) => ({ ...r, status: 'stopped', error: stopped ? undefined : message }));
+        if (live.current) saveRun(live.current);
+        setShown(true);
+      } else {
+        setRun(null);
+        if (!stopped) setError(message);
+      }
+    } finally {
+      live.current = null;
+    }
+  }
+
+  function stop() {
+    update((r) => ({ ...r, status: 'stopping' }));
+    window.desktop.humanizeStop();
+  }
+
+  return (
+    <main className="mx-auto flex h-full w-full max-w-xl flex-col gap-3 p-4">
+      <TextPanel id="technical" label="Technical" text={technical} onChange={setTechnical} disabled />
+      {/* On the seam between the two panels, as CamBridger's Start: it overlaps both, its ring
+          (in the page's color) cutting it out of their edges. */}
+      <div className="relative z-10 -my-4 flex justify-center">
+        <HumanizeButton busy={busy} count={run?.attempts.length ?? 0} canRun={!!content.trim()} onRun={() => void humanize()} onShow={() => setShown(true)} onOpenSettings={onOpenSettings} />
+      </div>
+      <TextPanel
+        id="content"
+        label="Content"
+        text={content}
+        onChange={setContent}
+        readOnly={busy}
+        notice={
+          error && (
+            <p className="mb-2 flex items-start justify-between gap-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">
+              <span className="min-w-0">{error}</span>
+              {/Settings/.test(error) && (
+                <button type="button" onClick={onOpenSettings} className="shrink-0 font-semibold underline underline-offset-2">
+                  Open Settings
+                </button>
+              )}
+            </p>
+          )
+        }
+      />
+      <ResultModal
+        // Not over another page: it waits until the main page is back.
+        run={shown && active ? run : null}
+        onStop={stop}
+        onContinue={() => run && void humanize(run)}
+        onClose={() => {
+          // Only hides the window: a live run goes on, and the Humanize button shows it again.
+          setShown(false);
+          if (!live.current) setRun(null);
+        }}
+      />
+    </main>
+  );
+}
+
+/**
+ * Humanize, and at its right end a menu of the API JSON's humanizers: clicking one humanizes
+ * with it at once, and makes it the one Humanize uses (the same choice as in Settings). While a run goes on it reads "Humanizing (n)…"
+ * and shows the results.
+ */
+function HumanizeButton({ busy, count, canRun, onRun, onShow, onOpenSettings }: { busy: boolean; count: number; canRun: boolean; onRun: () => void; onShow: () => void; onOpenSettings: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [api, setApi] = useState<ApiState | null>(null);
+  const ref = useDismiss(open, () => setOpen(false));
+  // Read again on each opening: the API JSON may have been edited.
+  useEffect(() => {
+    void window.desktop.apiState().then(setApi);
+  }, [open]);
+  const disabled = 'disabled:cursor-not-allowed disabled:opacity-100 disabled:[&>*]:opacity-60';
+  return (
+    <div ref={ref} className="relative flex rounded-full shadow-sm ring-4 ring-background">
+      <button
+        type="button"
+        onClick={() => (busy ? onShow() : onRun())}
+        disabled={!busy && !canRun}
+        title={busy ? 'Show the results' : canRun ? `Humanize the Content text${api?.humanizer ? ` with ${api.humanizer}` : ''}` : 'Type some Content first'}
+        className={cn(primaryButton, 'rounded-l-full rounded-r-none pr-3 pl-4', disabled)}
+      >
+        {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <WandSparkles className="size-3.5" aria-hidden />}
+        {busy ? `Humanizing (${count})…` : 'Humanize'}
+      </button>
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Choose the humanizer"
+        title={api?.humanizer ? `Humanizer: ${api.humanizer}` : 'Choose the humanizer'}
+        disabled={busy}
+        onClick={() => setOpen((on) => !on)}
+        className={cn(primaryButton, 'rounded-l-none rounded-r-full border-l border-primary-foreground/25 pr-2.5 pl-1.5', disabled)}
+      >
+        <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} aria-hidden />
+      </button>
+      {open && (
+        <div className="absolute top-full left-1/2 z-50 mt-2 w-60 -translate-x-1/2 rounded-2xl border border-border bg-popover p-1 text-popover-foreground shadow-glow">
+          <p className="px-3 pt-1.5 pb-1 text-[11px] font-semibold text-muted-foreground">Humanizer</p>
+          {api?.humanizers.length ? (
+            <ul role="listbox" aria-label="Humanizer">
+              {api.humanizers.map((name) => {
+                const active = name === api.humanizer;
+                return (
+                  <li key={name}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      title={canRun ? `Humanize the Content text with ${name}` : `Use ${name} (type some Content to humanize)`}
+                      onClick={() => {
+                        setOpen(false);
+                        // Picks it, and humanizes with it straight away.
+                        void window.desktop.apiSelect(name).then((next) => {
+                          setApi(next);
+                          if (canRun) onRun();
+                        });
+                      }}
+                      className={cn('flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm', active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground')}
+                    >
+                      <WandSparkles className="size-3.5 shrink-0" aria-hidden />
+                      <span className="min-w-0 flex-1 truncate">{name}</span>
+                      {active && <Check className="size-4 shrink-0 text-primary" aria-hidden />}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="px-3 pb-2 text-xs text-muted-foreground">{api?.error ?? 'No humanizers yet: import the API JSON in Settings.'}</p>
+          )}
+          <div className="my-1 h-px bg-border" />
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onOpenSettings();
+            }}
+            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <Settings className="size-4" aria-hidden />
+            Humanize API settings
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A labelled text area that fills its share of the height. */
+function TextPanel({
+  id,
+  label,
+  text,
+  onChange,
+  notice,
+  readOnly,
+  disabled,
+}: {
+  id: string;
+  label: string;
+  text: string;
+  onChange: (text: string) => void;
+  notice?: React.ReactNode;
+  readOnly?: boolean;
+  /** Shown but not in use: dimmed, can't be typed in. */
+  disabled?: boolean;
+}) {
+  return (
+    <section
+      aria-disabled={disabled}
+      className={cn('flex min-h-0 flex-1 flex-col rounded-xl bg-card p-3 text-card-foreground ring-1 ring-foreground/10 focus-within:ring-primary/50', disabled && 'opacity-60')}
+    >
+      <div className="flex items-center gap-2 px-1 pb-2">
+        <label htmlFor={`text-${id}`} className="flex items-center gap-2 text-sm font-semibold">
+          {label}
+          {disabled && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Not in use yet</span>}
+        </label>
+        {/* Paste: the clipboard's text in place of what's there. */}
+        <button
+          type="button"
+          aria-label={`Paste into ${label}`}
+          title={`Paste into ${label}`}
+          disabled={disabled || readOnly}
+          onClick={() => void navigator.clipboard.readText().then((clip) => clip && onChange(clip))}
+          className="-my-1 ml-auto inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+        >
+          <ClipboardPaste className="size-4" aria-hidden />
+        </button>
+      </div>
+      {notice}
+      <textarea
+        id={`text-${id}`}
+        value={text}
+        onChange={(event) => onChange(event.target.value)}
+        readOnly={readOnly}
+        disabled={disabled}
+        placeholder={`${label}…`}
+        spellCheck={false}
+        className="min-h-24 flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus:border-primary disabled:cursor-not-allowed"
+      />
+    </section>
+  );
+}
+
+/** Ghost mode: screen sharing, recording and screenshots get the window blank, while it still shows here. */
+function GhostButton() {
+  const [ghost, setGhost] = useGhost();
+  const label = ghost ? 'Ghost mode on: hidden from screen sharing and recording. Click to show it again.' : 'Ghost mode: hide this window from screen sharing and recording';
+  return (
+    <button
+      type="button"
+      aria-pressed={ghost}
+      aria-label={label}
+      title={label}
+      onClick={() => setGhost(!ghost)}
+      className={cn('inline-flex size-7.5 items-center justify-center rounded-full transition', ghost ? 'bg-primary/15 text-primary hover:bg-primary/25' : 'text-foreground hover:bg-accent')}
+    >
+      <GhostIcon filled={ghost} className="size-4" />
+    </button>
+  );
+}
+
+/**
+ * The window's opacity, in the pill: hidden until the pill is hovered or focused, then it opens
+ * beside the ghost, and stays open while dragged. In a narrow window it opens as a popup below.
+ */
+function OpacitySlider() {
+  const [percent, setOpacity] = useOpacity();
+  const [dragging, setDragging] = useState(false);
+  const change = (next: number, held: boolean) => {
+    setDragging(held);
+    setOpacity(next, held);
+  };
+  return (
+    <>
+      <div
+        className={cn(
+          'max-w-0 overflow-hidden opacity-0 transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none',
+          dragging
+            ? 'max-w-40 opacity-100 max-[400px]:max-w-0 max-[400px]:opacity-0'
+            : 'min-[401px]:group-focus-within/look:max-w-40 min-[401px]:group-focus-within/look:opacity-100 min-[401px]:group-hover/look:max-w-40 min-[401px]:group-hover/look:opacity-100',
+        )}
+      >
+        <div className="flex w-max cursor-pointer items-center gap-2 pr-2 pl-1 text-muted-foreground select-none" title={`Window opacity: ${percent}%`}>
+          {window.desktop.ghostSupported && <span aria-hidden className="mr-0.5 h-5 w-px bg-border" />}
+          <OpacityRange percent={percent} onChange={change} />
+          <span className="w-8 text-right text-[11px] font-medium tabular-nums">{percent}%</span>
+        </div>
+      </div>
+      <div className="invisible absolute top-full left-0 z-50 hidden -translate-y-1 pt-2 opacity-0 transition-[opacity,translate,visibility] duration-200 ease-out max-[400px]:block max-[400px]:group-focus-within/look:visible max-[400px]:group-focus-within/look:translate-y-0 max-[400px]:group-focus-within/look:opacity-100 max-[400px]:group-hover/look:visible max-[400px]:group-hover/look:translate-y-0 max-[400px]:group-hover/look:opacity-100 motion-reduce:transition-none">
+        <div className="w-52 rounded-2xl border border-border bg-popover p-3 text-popover-foreground shadow-glow">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold">Window opacity</span>
+            <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-semibold tabular-nums">{percent}%</span>
+          </div>
+          <OpacityRange percent={percent} onChange={change} className="mt-3 block w-full" />
+          <p className="mt-2.5 text-[11px] text-muted-foreground">
+            <kbd className="font-sans">{window.desktop.shortcutModifier}↑ ↓</kbd> from anywhere
+          </p>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/**
+ * Pin, minimize and close at the title bar's right end. The pin sits where maximize would (the
+ * window doesn't maximize): filled in the primary color while on. Close goes red on hover.
+ */
+function WindowButtons() {
+  const quitDialog = useRef<HTMLDialogElement>(null);
+  const hideDialog = useRef<HTMLDialogElement>(null);
+  const [pinned, setPinned] = usePinned();
+  // With no tray icon, minimizing leaves nothing on screen: it asks first.
+  async function minimize() {
+    if (window.desktop.trayPlatform && (await window.desktop.trayMode()) === 'never') hideDialog.current?.showModal();
+    else window.desktop.windowControl('minimize');
+  }
+  const button = 'titlebar-button inline-flex h-full w-7 items-center justify-center text-muted-foreground transition-colors hover:text-foreground';
+  return (
+    <div className="absolute inset-y-0 right-0 flex">
+      <button
+        type="button"
+        aria-pressed={pinned}
+        aria-label={pinned ? 'Unpin from top' : 'Keep on top'}
+        title={pinned ? 'Unpin from top' : 'Keep on top'}
+        onClick={() => setPinned(!pinned)}
+        className={cn(button, 'hover:bg-foreground/10', pinned && 'text-primary hover:text-primary')}
+      >
+        <Pin className="size-3.5 rotate-45" strokeWidth={1.5} fill={pinned ? 'currentColor' : 'none'} aria-hidden />
+      </button>
+      <button type="button" aria-label="Minimize" title="Minimize" onClick={() => void minimize()} className={cn(button, 'hover:bg-foreground/10')}>
+        <Minus className="size-3.5" strokeWidth={1.5} aria-hidden />
+      </button>
+      <button type="button" aria-label="Close" title="Close" onClick={() => quitDialog.current?.showModal()} className={cn(button, 'hover:bg-red-600 hover:text-white')}>
+        <X className="size-3.5" strokeWidth={1.5} aria-hidden />
+      </button>
+      <QuitDialog dialog={quitDialog} onMinimize={() => void minimize()} />
+      <HideDialog dialog={hideDialog} />
+    </div>
+  );
+}
+
+/** A dialog that closes on Escape or a click on its backdrop. */
+function Dialog({ dialog, id, tone, title, detail, children }: { dialog: RefObject<HTMLDialogElement | null>; id: string; tone: 'info' | 'danger'; title: string; detail: string; children: React.ReactNode }) {
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby={`${id}-title`}
+      aria-describedby={`${id}-detail`}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) dialog.current?.close();
+      }}
+      className={dialogClass}
+    >
+      <div className="flex flex-col gap-4 p-5">
+        <div className="flex items-start gap-3">
+          <span className={cn('grid size-9 shrink-0 place-items-center rounded-full', tone === 'danger' ? 'bg-destructive/10 text-destructive' : 'bg-primary/10 text-primary')}>
+            {tone === 'danger' ? <TriangleAlert className="size-4" aria-hidden /> : <Info className="size-4" aria-hidden />}
+          </span>
+          <div className="flex min-w-0 flex-col gap-1">
+            <h2 id={`${id}-title`} className="font-heading text-base font-semibold">
+              {title}
+            </h2>
+            <p id={`${id}-detail`} className="text-sm text-muted-foreground">
+              {detail}
+            </p>
+          </div>
+        </div>
+        <div className="flex justify-end gap-2">{children}</div>
+      </div>
+    </dialog>
+  );
+}
+
+/** Close, confirmed: it quits the app. Offers to minimize instead. */
+function QuitDialog({ dialog, onMinimize }: { dialog: RefObject<HTMLDialogElement | null>; onMinimize: () => void }) {
+  return (
+    <Dialog dialog={dialog} id="quit" tone="danger" title="Quit Humanizer?" detail="The app closes completely. Minimize to keep it running in the background.">
+      <button
+        type="button"
+        autoFocus
+        onClick={() => {
+          dialog.current?.close();
+          onMinimize();
+        }}
+        className={secondaryButton}
+      >
+        <Minus className="size-3.5" aria-hidden />
+        Minimize
+      </button>
+      <button
+        type="button"
+        onClick={() => window.desktop.windowControl('close')}
+        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-destructive px-2.5 text-sm font-medium text-white transition hover:bg-destructive/85"
+      >
+        <Power className="size-3.5" aria-hidden />
+        Quit
+      </button>
+    </Dialog>
+  );
+}
+
+/** Minimizing with no tray icon, confirmed: it says how to bring the window back. */
+function HideDialog({ dialog }: { dialog: RefObject<HTMLDialogElement | null> }) {
+  return (
+    <Dialog
+      dialog={dialog}
+      id="hide"
+      tone="info"
+      title="Minimize Humanizer?"
+      detail={`It keeps running, but the tray icon is off, so nothing will show. Press ${window.desktop.shortcutModifier}H, or open Humanizer again, to bring it back.`}
+    >
+      <button type="button" onClick={() => dialog.current?.close()} className={secondaryButton}>
+        Cancel
+      </button>
+      <button
+        type="button"
+        autoFocus
+        onClick={() => {
+          dialog.current?.close();
+          window.desktop.windowControl('minimize');
+        }}
+        className={primaryButton}
+      >
+        <Minus className="size-3.5" aria-hidden />
+        Minimize
+      </button>
+    </Dialog>
+  );
+}
+
+/** Turning the tray icon off (Settings, or the tray menu's Hide), confirmed. */
+function NeverTrayDialog() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const ask = () => {
+      if (!dialog.current?.open) dialog.current?.showModal();
+    };
+    window.addEventListener(CONFIRM_NEVER_TRAY, ask);
+    const stop = window.desktop.onHideTrayRequest(ask);
+    return () => {
+      window.removeEventListener(CONFIRM_NEVER_TRAY, ask);
+      stop();
+    };
+  }, []);
+  return (
+    <Dialog
+      dialog={dialog}
+      id="never-tray"
+      tone="info"
+      title="Hide the tray icon?"
+      detail={`Humanizer isn't on the taskbar, so once it's minimized nothing will show. Press ${window.desktop.shortcutModifier}H, or open it again, to bring it back. You can turn the icon back on in Settings.`}
+    >
+      <button type="button" autoFocus onClick={() => dialog.current?.close()} className={secondaryButton}>
+        Cancel
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          dialog.current?.close();
+          void window.desktop.trayMode('never').then(() => window.dispatchEvent(new Event(TRAY_MODE_CHANGED)));
+        }}
+        className={primaryButton}
+      >
+        Hide tray icon
+      </button>
+    </Dialog>
+  );
+}

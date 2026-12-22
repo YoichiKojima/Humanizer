@@ -1,0 +1,110 @@
+{
+  "maxAttempts": 10,
+  "humanizers": [
+    {
+      "name": "HumanizeAI Pro",
+      "url": "https://api.humanizeai.pro/v1/humanize",
+      "headers": {
+        "Authorization": "Bearer YOUR_HUMANIZEAI_KEY"
+      },
+      "body": {
+        "text": "{{text}}",
+        "style": "standard",
+        "mode": "quality",
+        "ultra": true,
+        "multilang": true,
+        "customStyleSamples": []
+      },
+      "result": "result[*].text",
+      "timeoutSeconds": 180,
+      "detectors": [
+        "GPTinf",
+        "ZeroGPT",
+        "UndetectableAI"
+      ]
+    },
+    {
+      "name": "GPTinf",
+      "url": "https://www.gptinf.com/api/process",
+      "headers": {
+        "Authorization": "Bearer YOUR_GPTINF_TOKEN"
+      },
+      "body": {
+        "text": "{{text}}",
+        "trialNumber": 0,
+        "alg": 0,
+        "keywords": [],
+        "sessionId": "1mcjvesgox8mxy0mugb",
+        "style": "standard",
+        "max": false,
+        "model": "free1",
+        "isSample": false,
+        "free": false,
+        "blurPerRequest": true,
+        "blurWordLimit": 300
+      },
+      "result": "result[*].text",
+      "timeoutSeconds": 180,
+      "detectors": [
+        "ZeroGPT",
+        "UndetectableAI",
+        "HumanizeAI Pro"
+      ]
+    }
+  ],
+  "detectors": [
+    {
+      "name": "GPTinf",
+      "url": "https://www.gptinf.com/api/detector",
+      "body": {
+        "text": "{{text}}"
+      },
+      "score": "score",
+      "scoreIs": "ai",
+      "pass": {
+        "below": 3
+      }
+    },
+    {
+      "name": "ZeroGPT",
+      "url": "https://api.zerogpt.com/api/detect/detectText",
+      "headers": {
+        "Origin": "https://www.zerogpt.com",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+      },
+      "body": {
+        "input_text": "{{text}}"
+      },
+      "score": "data.isHuman",
+      "scoreIs": "human",
+      "pass": {
+        "above": 97
+      }
+    },
+    {
+      "name": "UndetectableAI",
+      "url": "https://www.undetectableai.pro/api/detector",
+      "body": {
+        "text": "{{text}}"
+      },
+      "score": "score",
+      "scoreIs": "ai",
+      "pass": {
+        "below": 3
+      }
+    },
+    {
+      "name": "HumanizeAI Pro",
+      "url": "https://www.humanizeai.pro/api/detector",
+      "body": {
+        "text": "{{text}}"
+      },
+      "score": "score",
+      "scale": 100,
+      "scoreIs": "ai",
+      "pass": {
+        "below": 5
+      }
+    }
+  ]
+}

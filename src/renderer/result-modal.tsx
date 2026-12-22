@@ -1,0 +1,596 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { diffWords } from 'diff';
+import { Check, ChevronDown, CircleAlert, CircleCheck, CircleMinus, CircleStop, CircleX, Copy, Loader2, Play, Square, X } from 'lucide-react';
+import type { ApiState, DetectorCheck, HumanizeAttempt } from '../desktop';
+import { useDismiss } from './theme';
+import { cn, secondaryButton } from './utils';
+
+// The result window. It opens as soon as Humanize is clicked and follows the run live: a loading
+// animation until the first result, then the best result so far, with every result counted as it
+// comes. Stop ends the run (closing the window only hides it); once it has ended, Continue runs more rounds on the
+// original. Two tabs. Result: the best text (with Copy), typed out as it arrives, its new words highlighted in green against the text it started from (removed words aren't shown),
+// and each detector's verdict on it. All results: every result in order, each with its verdicts and
+// its text, highlighted against the original (every round humanizes the original afresh).
+
+/** One Humanize run, as the window shows it. */
+export type HumanizeRun = {
+  original: string;
+  attempts: HumanizeAttempt[];
+  /** Results from before a Continue: this run's numbers count on from them. */
+  offset: number;
+  status: 'running' | 'stopping' | 'stopped' | 'done';
+  /** The tool's latest progress message ("Attempt 2/10: checking…"). */
+  progress?: string;
+  maxAttempts?: number;
+  /** Why it ended early, when not by Stop. */
+  error?: string;
+};
+
+/** The best result: one that passed every detector over one that didn't, then the lowest worst score (the earlier on a tie). */
+export function bestOf(attempts: HumanizeAttempt[]): HumanizeAttempt | undefined {
+  const better = (a: HumanizeAttempt, b: HumanizeAttempt) => (a.passed !== b.passed ? a.passed : a.worst < b.worst);
+  return attempts.filter((a) => a.text).reduce<HumanizeAttempt | undefined>((best, a) => (!best || better(a, best) ? a : best), undefined);
+}
+
+/**
+ * How much of text to show: when it changes while animate is on (a new result from a live run), it
+ * types out at perSecond characters a second; otherwise (a run opened from History) it shows whole.
+ */
+function useStreamed(text: string, animate: boolean, perSecond = 1000): number {
+  const [shown, setShown] = useState({ text: '', count: 0 });
+  // Read when the text changes: a run ending mid-stream doesn't cut its typing short.
+  const animated = useRef(animate);
+  animated.current = animate;
+  useEffect(() => {
+    if (!text || !animated.current || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setShown({ text, count: text.length });
+      return;
+    }
+    const start = performance.now();
+    let frame = 0;
+    const tick = (now: number) => {
+      const count = Math.min(text.length, Math.floor(((now - start) / 1000) * perSecond));
+      setShown((last) => (last.text === text && last.count === count ? last : { text, count }));
+      if (count < text.length) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [text, perSecond]);
+  return shown.text === text ? shown.count : animate ? 0 : text.length;
+}
+
+type Tab = 'result' | 'all';
+
+export function ResultModal({ run, onStop, onContinue, onClose }: { run: HumanizeRun | null; onStop: () => void; onContinue: () => void; onClose: () => void }) {
+  const panel = useRef<HTMLElement>(null);
+  const [tab, setTab] = useState<Tab>('result');
+  const opened = !!run;
+  // Each opening starts on Result, focused (so Escape closes it).
+  useEffect(() => {
+    if (!opened) return;
+    setTab('result');
+    panel.current?.focus();
+  }, [opened]);
+  // Escape closes it, while it's on screen (not under another page).
+  useEffect(() => {
+    if (!opened) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && panel.current?.offsetParent && !event.defaultPrevented) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [opened, onClose]);
+
+  const running = run?.status === 'running' || run?.status === 'stopping';
+  const attempts = [...(run?.attempts ?? [])].sort((a, b) => a.attempt - b.attempt);
+  const chosen = bestOf(attempts);
+  const streamed = useStreamed(chosen?.text ?? '', running);
+  if (!run) return null;
+  // Over the whole page under the toolbar (not a modal: the title bar and toolbar still work).
+  return (
+    <div className="absolute inset-0 z-20 bg-background/80 p-3">
+      <section
+        ref={panel}
+        tabIndex={-1}
+        role="dialog"
+        aria-labelledby="result-title"
+        className="mx-auto flex h-full max-w-xl flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 outline-none"
+      >
+        <header className="flex items-start gap-3 border-b border-border p-4">
+          <div className="min-w-0 flex-1">
+            <h2 id="result-title" className="flex items-center gap-2 text-base font-semibold">
+              {running && <Loader2 className="size-4 animate-spin text-primary" aria-hidden />}
+              {running ? (run.status === 'stopping' ? 'Stopping…' : 'Humanizing…') : 'Humanized'}
+            </h2>
+            <Status run={run} attempts={attempts} chosen={chosen} />
+          </div>
+          <button
+            type="button"
+            aria-label="Close"
+            title={running ? 'Hide (keeps humanizing)' : 'Close'}
+            onClick={onClose}
+            className="-m-1 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="size-4" aria-hidden />
+          </button>
+        </header>
+        <div role="tablist" className="flex items-end gap-1 border-b border-border px-3 pt-2">
+          {(
+            [
+              { id: 'result', label: 'Result' },
+              { id: 'all', label: `All results (${attempts.length})` },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                '-mb-px rounded-t-md border-b-2 px-3 py-1.5 text-sm font-medium transition',
+                tab === item.id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+          {running ? (
+            <button
+              type="button"
+              onClick={onStop}
+              disabled={run.status === 'stopping'}
+              title="Stop humanizing: keep the best result so far"
+              className="mb-1.5 ml-auto inline-flex h-7 items-center gap-1.5 rounded-full border border-destructive/40 px-3 text-xs font-semibold text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {run.status === 'stopping' ? <Loader2 className="size-3 animate-spin" aria-hidden /> : <Square className="size-3 fill-current" aria-hidden />}
+              {run.status === 'stopping' ? 'Stopping…' : 'Stop'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onContinue}
+              title="Run more rounds on the original text"
+              className="mb-1.5 ml-auto inline-flex h-7 items-center gap-1.5 rounded-full border border-primary/40 px-3 text-xs font-semibold text-primary transition hover:bg-primary/10"
+            >
+              <Play className="size-3 fill-current" aria-hidden />
+              Continue
+            </button>
+          )}
+          <HumanizerPicker />
+        </div>
+        <div className={cn('flex min-h-0 flex-1 flex-col gap-4 p-4', tab === 'result' && chosen ? 'overflow-hidden' : 'overflow-y-auto')}>
+          {tab === 'result' &&
+            (chosen ? (
+              <>
+                {/* Which result this is, and the humanizer that made it. */}
+                <div className="-mt-1 -mb-2 flex shrink-0 items-center gap-2">
+                  {running ? (
+                    <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">Best so far · Result {chosen.attempt}</span>
+                  ) : (
+                    <span className="text-[11px] font-medium text-muted-foreground">Result {chosen.attempt}</span>
+                  )}
+                  {chosen.humanizer && (
+                    <span className="ml-auto truncate rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground" title="The humanizer that made this result">
+                      {chosen.humanizer}
+                    </span>
+                  )}
+                </div>
+                {/* The text scrolls on its own; the verdicts stay in view under it. */}
+                <ThinScroll className="flex-1 rounded-lg border border-border bg-background/40">
+                  <Highlighted before={run.original} after={chosen.text} limit={streamed} />
+                </ThinScroll>
+                {chosen.checks.length > 0 && (
+                  <section className="shrink-0">
+                    <h3 className="mb-2 text-sm font-semibold">AI detection</h3>
+                    <CheckList key={chosen.attempt} checks={chosen.checks} />
+                  </section>
+                )}
+              </>
+            ) : running ? (
+              <Loading message={run.progress} />
+            ) : (
+              <p className="text-sm text-muted-foreground">No result.</p>
+            ))}
+          {tab === 'all' &&
+            (attempts.length ? (
+              <>
+                <Attempts original={run.original} attempts={attempts} chosen={chosen?.attempt} />
+                {running && <Loading message={run.progress} small />}
+              </>
+            ) : running ? (
+              <Loading message={run.progress} />
+            ) : null)}
+        </div>
+        <footer className="flex justify-end gap-2 border-t border-border p-3">
+          <CopyButton text={chosen?.text ?? ''} label="Copy humanized text" disabled={!chosen} />
+          <button type="button" onClick={onClose} className={secondaryButton}>
+            {running ? 'Hide' : 'Close'}
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+/**
+ * A scrolling box with a very thin scrollbar of its own, inside its border, shown while the box
+ * is hovered (or the bar dragged). Drawn here rather than by the browser, whose scrollbar doesn't
+ * reliably repaint when only hovering changes its look.
+ */
+function ThinScroll({ className, children }: { className?: string; children: React.ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const [thumb, setThumb] = useState<{ top: number; height: number } | null>(null);
+  const [hovered, setHovered] = useState(false);
+  const drag = useRef<{ y: number; scrollTop: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const inset = 6; // The bar's gap from the box's top and bottom.
+
+  const measure = () => {
+    const el = box.current;
+    if (!el) return;
+    const { scrollTop, scrollHeight, clientHeight } = el;
+    if (scrollHeight <= clientHeight + 1) return setThumb(null);
+    const track = clientHeight - inset * 2;
+    const height = Math.max(24, (track * clientHeight) / scrollHeight);
+    setThumb({ top: inset + (scrollTop / (scrollHeight - clientHeight)) * (track - height), height });
+  };
+  useEffect(() => {
+    measure();
+    const observer = new ResizeObserver(measure);
+    if (box.current) observer.observe(box.current);
+    if (content.current) observer.observe(content.current);
+    return () => observer.disconnect();
+  }, []);
+
+  const scrollBy = (event: React.PointerEvent) => {
+    const el = box.current;
+    if (!el || !drag.current || !thumb) return;
+    const track = el.clientHeight - inset * 2 - thumb.height;
+    el.scrollTop = drag.current.scrollTop + ((event.clientY - drag.current.y) / Math.max(1, track)) * (el.scrollHeight - el.clientHeight);
+  };
+
+  return (
+    <div className={cn('relative min-h-0', className)} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+      <div ref={box} onScroll={measure} className="absolute inset-0 overflow-y-auto py-3 pr-4 pl-3">
+        <div ref={content}>{children}</div>
+      </div>
+      {thumb && (
+        <div
+          aria-hidden
+          onPointerDown={(event) => {
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = { y: event.clientY, scrollTop: box.current?.scrollTop ?? 0 };
+            setDragging(true);
+          }}
+          onPointerMove={scrollBy}
+          onPointerUp={() => {
+            drag.current = null;
+            setDragging(false);
+          }}
+          className={cn(
+            'absolute right-1 w-1 cursor-pointer rounded-full bg-muted-foreground/50 transition-opacity duration-150 hover:bg-muted-foreground',
+            hovered || dragging ? 'opacity-100' : 'opacity-0',
+            dragging && 'bg-muted-foreground',
+          )}
+          style={{ top: thumb.top, height: thumb.height }}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * At the tab row's right end: the humanizer in use, and a menu to pick another for the next run
+ * (Continue, or Humanize). The same choice as in Settings and on the Humanize button.
+ */
+function HumanizerPicker() {
+  const [open, setOpen] = useState(false);
+  const [api, setApi] = useState<ApiState | null>(null);
+  const ref = useDismiss(open, () => setOpen(false));
+  // Read again on each opening: the API JSON may have been edited.
+  useEffect(() => {
+    void window.desktop.apiState().then(setApi);
+  }, [open]);
+  if (!api?.humanizers.length) return null;
+  return (
+    <div ref={ref} className="relative mb-1.5 ml-2">
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title="The humanizer for the next run"
+        onClick={() => setOpen((on) => !on)}
+        className="inline-flex h-7 max-w-40 items-center gap-1 rounded-full border border-border px-3 text-xs font-semibold text-foreground transition hover:bg-muted"
+      >
+        <span className="truncate">{api.humanizer ?? 'Choose…'}</span>
+        <ChevronDown className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} aria-hidden />
+      </button>
+      {open && (
+        <ul role="listbox" aria-label="Humanizer" className="absolute top-full right-0 z-50 mt-1.5 w-56 rounded-2xl border border-border bg-popover p-1 text-popover-foreground shadow-glow">
+          {api.humanizers.map((name) => {
+            const active = name === api.humanizer;
+            return (
+              <li key={name}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  onClick={() => {
+                    setOpen(false);
+                    void window.desktop.apiSelect(name).then(setApi);
+                  }}
+                  className={cn('flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm', active ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground')}
+                >
+                  <span className="min-w-0 flex-1 truncate">{name}</span>
+                  {active && <Check className="size-4 shrink-0 text-primary" aria-hidden />}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Under the title: how the run stands. */
+function Status({ run, attempts, chosen }: { run: HumanizeRun; attempts: HumanizeAttempt[]; chosen?: HumanizeAttempt }) {
+  const count = attempts.length;
+  const of = run.maxAttempts ? ` of up to ${run.maxAttempts}` : '';
+  if (run.status === 'running' || run.status === 'stopping') {
+    return <p className="mt-0.5 text-xs text-muted-foreground">{count ? `${count} result${count === 1 ? '' : 's'}${of} so far` : 'Working on the first result…'}</p>;
+  }
+  if (chosen?.passed) {
+    return (
+      <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+        <CircleCheck className="size-3.5 shrink-0" aria-hidden />
+        Passed every detector on result {chosen.attempt}
+        {of}.
+      </p>
+    );
+  }
+  const stopped = run.status === 'stopped';
+  return (
+    <p className={cn('mt-0.5 flex items-start gap-1.5 text-xs font-medium', stopped ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400')}>
+      {stopped ? <CircleStop className="mt-px size-3.5 shrink-0" aria-hidden /> : <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />}
+      <span>
+        {run.error ? `${run.error} ` : ''}
+        {stopped ? `Stopped after ${count} result${count === 1 ? '' : 's'}.` : `Didn't pass every detector in ${count} result${count === 1 ? '' : 's'}.`}
+        {chosen ? ` Showing result ${chosen.attempt}, the lowest score (worst: ${round(chosen.worst)}% AI).` : ''}
+      </span>
+    </p>
+  );
+}
+
+/** Until there's a result: a shimmer of text lines, and what the tool is doing. */
+function Loading({ message, small }: { message?: string; small?: boolean }) {
+  return (
+    <div className={cn('flex flex-col gap-3', small && 'gap-2')} role="status">
+      {!small && (
+        <div className="flex flex-col gap-2" aria-hidden>
+          {[100, 94, 98, 88, 96, 72].map((width, index) => (
+            <div key={index} className="h-3 animate-pulse rounded-full bg-muted" style={{ width: `${width}%`, animationDelay: `${index * 120}ms` }} />
+          ))}
+        </div>
+      )}
+      <p className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" aria-hidden />
+        {message ?? 'Starting…'}
+      </p>
+    </div>
+  );
+}
+
+/** One piece of the shown text: common, or new (green), with the original words it replaced. */
+type Piece = { value: string; added: boolean; old?: string };
+
+/** The humanized text against the original: removed words aren't shown, but are kept on the new words that took their place. */
+function piecesOf(before: string, after: string): Piece[] {
+  const pieces: Piece[] = [];
+  let removed: string | undefined;
+  for (const part of diffWords(before, after)) {
+    if (part.removed) removed = (removed ?? '') + part.value;
+    else if (part.added) {
+      pieces.push({ value: part.value, added: true, old: removed });
+      removed = undefined;
+    } else {
+      // Removed with nothing new after it: words dropped, shown nowhere.
+      removed = undefined;
+      pieces.push({ value: part.value, added: false });
+    }
+  }
+  return pieces;
+}
+
+/**
+ * The humanized text, its new words in green; words it dropped aren't shown. Hovering a green
+ * piece pops up the original words it replaced. With limit: only its first limit characters, and
+ * a caret, while it types out.
+ */
+function Highlighted({ before, after, limit }: { before: string; after: string; limit?: number }) {
+  const pieces = useMemo(() => piecesOf(before, after), [before, after]);
+  const [hover, setHover] = useState<{ old?: string; rect: DOMRect } | null>(null);
+  const typing = limit !== undefined && limit < after.length;
+  let left = limit ?? Infinity;
+  return (
+    <>
+      <p className="text-sm leading-relaxed whitespace-pre-wrap select-text">
+        {pieces.map((piece, index) => {
+          if (left <= 0) return null;
+          const value = piece.value.slice(0, left);
+          left -= value.length;
+          return piece.added ? (
+            <span
+              key={index}
+              onMouseEnter={(event) =>
+                setHover({
+                  old: piece.old,
+                  rect: event.currentTarget.getBoundingClientRect(),
+                })
+              }
+              onMouseLeave={() => setHover(null)}
+              className="cursor-pointer rounded-sm bg-emerald-500/20 text-emerald-800 transition-colors hover:bg-emerald-500/35 dark:text-emerald-200"
+            >
+              {value}
+            </span>
+          ) : (
+            <span key={index}>{value}</span>
+          );
+        })}
+        {typing && <span aria-hidden className="ml-px inline-block h-[1.1em] w-0.5 animate-pulse bg-primary align-text-bottom" />}
+      </p>
+      {hover && <OriginalPopup old={hover.old} rect={hover.rect} />}
+    </>
+  );
+}
+
+/** Under (or, near the bottom, over) a hovered green piece: the original words it replaced. */
+function OriginalPopup({ old, rect }: { old?: string; rect: DOMRect }) {
+  const width = 288;
+  const below = rect.bottom + 120 < window.innerHeight;
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  const text = old?.trim();
+  return (
+    <div
+      role="tooltip"
+      className="pointer-events-none fixed z-50 rounded-lg bg-popover px-3 py-2 text-popover-foreground shadow-lg ring-1 ring-foreground/15"
+      style={{
+        left,
+        maxWidth: width,
+        ...(below ? { top: rect.bottom + 6 } : { bottom: window.innerHeight - rect.top + 6 }),
+      }}
+    >
+      {text ? <p className="text-xs whitespace-pre-wrap text-red-600 dark:text-red-400">{text}</p> : <p className="text-xs text-muted-foreground">Not in the original</p>}
+    </div>
+  );
+}
+
+/** Each humanize result in order: its verdict per detector, and its text (folded). */
+function Attempts({ original, attempts, chosen }: { original: string; attempts: HumanizeAttempt[]; chosen?: number }) {
+  return (
+    <ol className="flex flex-col gap-3">
+      {attempts.map((attempt) => (
+        <li key={attempt.attempt} className={cn('rounded-lg border p-3', attempt.attempt === chosen ? 'border-primary' : 'border-border')}>
+          <div className="flex items-center gap-2">
+            <span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold tabular-nums">{attempt.attempt}</span>
+            <span className="text-sm font-semibold">Result {attempt.attempt}</span>
+            {attempt.humanizer && <span className="truncate rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{attempt.humanizer}</span>}
+            <span className="ml-auto">
+              {attempt.error ? <Badge tone="bad">Failed</Badge> : attempt.passed ? <Badge tone="good">Passed</Badge> : <Badge tone="warn">Not passed · {round(attempt.worst)}% AI</Badge>}
+            </span>
+          </div>
+          {attempt.error && <p className="mt-2 text-xs break-words text-destructive">{attempt.error}</p>}
+          {attempt.checks.length > 0 && (
+            <CheckList checks={attempt.checks} className="mt-2" />
+          )}
+          {attempt.text && (
+            <details className="group mt-2">
+              <summary className="cursor-pointer text-xs font-medium text-muted-foreground select-none hover:text-foreground">Show text</summary>
+              <div className="mt-2 flex flex-col gap-2 rounded-md border border-border p-2.5">
+                <p className="text-[11px] text-muted-foreground">Green: changed from the original</p>
+                <Highlighted before={original} after={attempt.text} />
+                <div className="flex justify-end">
+                  <CopyButton text={attempt.text} label="Copy" small />
+                </div>
+              </div>
+            </details>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** The detectors' verdicts. Clicking one opens its whole answer under it, and closes any other. */
+function CheckList({ checks, className }: { checks: DetectorCheck[]; className?: string }) {
+  const [openName, setOpenName] = useState<string | null>(null);
+  return (
+    <ul className={cn('divide-y divide-border rounded-md bg-muted/40 px-2.5', className)}>
+      {checks.map((check) => (
+        <CheckRow key={check.name} check={check} open={openName === check.name} onToggle={() => setOpenName((name) => (name === check.name ? null : check.name))} />
+      ))}
+    </ul>
+  );
+}
+
+function CheckRow({ check, open, onToggle }: { check: DetectorCheck; open: boolean; onToggle: () => void }) {
+  const need = check.pass.below !== undefined ? `needs < ${check.pass.below}` : `needs > ${check.pass.above}`;
+  const unit = check.scoreIs === 'human' ? '% human' : '% AI';
+  return (
+    <li className="py-1.5 text-xs">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        title={open ? 'Hide the full response' : 'Show the full response'}
+        className="-mx-1 flex w-[calc(100%+0.5rem)] items-center gap-2 rounded px-1 text-left hover:bg-muted"
+      >
+      {check.passed === null ? (
+        <CircleMinus className="size-3.5 shrink-0 text-muted-foreground" aria-label="Skipped" />
+      ) : check.passed ? (
+        <CircleCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-label="Passed" />
+      ) : (
+        <CircleX className="size-3.5 shrink-0 text-red-600 dark:text-red-400" aria-label="Failed" />
+      )}
+      <span className="font-medium">{check.name}</span>
+      <span className="ml-auto text-right tabular-nums">
+        {check.score === null ? (
+          <span className="text-muted-foreground">Skipped: {check.error?.slice(0, 60)}</span>
+        ) : (
+          <>
+            <span className="font-semibold">
+              {check.score}
+              {unit}
+            </span>
+            <span className="text-muted-foreground"> · {need}</span>
+          </>
+        )}
+      </span>
+      <ChevronDown className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} aria-hidden />
+      </button>
+      {open && (
+        <pre className="mt-1.5 max-h-[100px] overflow-auto rounded-md border border-border bg-background/60 p-2 font-mono text-[11px] leading-snug break-all whitespace-pre-wrap select-text">
+          {check.error && <span className="text-destructive">{check.error}{'\n\n'}</span>}
+          {check.response ?? 'No response was kept for this check (it ran before responses were saved, or never got one).'}
+        </pre>
+      )}
+    </li>
+  );
+}
+
+function Badge({ tone, children }: { tone: 'good' | 'warn' | 'bad'; children: React.ReactNode }) {
+  const tones = {
+    good: 'bg-emerald-500/15 text-emerald-700 ring-emerald-500/30 dark:text-emerald-300',
+    warn: 'bg-amber-500/15 text-amber-700 ring-amber-500/30 dark:text-amber-300',
+    bad: 'bg-red-500/15 text-red-700 ring-red-500/30 dark:text-red-300',
+  };
+  return <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1', tones[tone])}>{children}</span>;
+}
+
+function CopyButton({ text, label, small, disabled }: { text: string; label: string; small?: boolean; disabled?: boolean }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true))}
+      className={cn(
+        small
+          ? 'inline-flex h-7 items-center gap-1 rounded-md border border-input bg-background px-2 text-xs font-medium hover:bg-muted'
+          : 'inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-primary px-2.5 text-sm font-medium text-primary-foreground transition hover:bg-primary/80 disabled:cursor-not-allowed disabled:opacity-50',
+      )}
+    >
+      {copied ? <Check className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
+      {copied ? 'Copied' : label}
+    </button>
+  );
+}
+
+const round = (n: number) => Math.round(n * 100) / 100;

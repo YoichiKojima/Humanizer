@@ -1,0 +1,60 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { DesktopBridge, HumanizeAttempt, WindowLook } from '../src/desktop';
+
+/**
+ * invoke, with the main process's own error message: Electron otherwise wraps it as
+ * "Error invoking remote method 'api:import': Error: …".
+ */
+async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+  const answer = (await ipcRenderer.invoke(channel, ...args)) as { ok: true; value: T } | { ok: false; error: string };
+  if (answer.ok) return answer.value;
+  throw new Error(answer.error);
+}
+
+const bridge: DesktopBridge = {
+  nativeWindowButtons: process.platform === 'darwin',
+  shortcutModifier: process.platform === 'darwin' ? '⌘⌥' : 'Ctrl+Alt+',
+  setBackground: (color) => ipcRenderer.send('window:background', color),
+  windowControl: (action) => ipcRenderer.send('window:control', action),
+  pinned: (pinned) => ipcRenderer.invoke('window:pinned', pinned),
+  // Screen capture can't be kept out on Linux.
+  ghostSupported: process.platform !== 'linux',
+  ghost: (ghost) => ipcRenderer.invoke('window:ghost', ghost),
+  // Linux ignores a window's opacity.
+  opacitySupported: process.platform !== 'linux',
+  opacity: (opacity, dragging) => ipcRenderer.invoke('window:opacity', opacity, dragging),
+  onWindowLook: (callback) => {
+    const listener = (_event: unknown, look: WindowLook) => callback(look);
+    ipcRenderer.on('window:look', listener);
+    return () => ipcRenderer.removeListener('window:look', listener);
+  },
+  hotkeys: () => ipcRenderer.invoke('app:hotkeys'),
+  trayPlatform: process.platform !== 'darwin',
+  trayMode: (mode) => ipcRenderer.invoke('app:tray-mode', mode),
+  onHideTrayRequest: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('app:confirm-hide-tray', listener);
+    return () => ipcRenderer.removeListener('app:confirm-hide-tray', listener);
+  },
+  startupSupported: process.platform !== 'linux',
+  openAtLogin: (open) => ipcRenderer.invoke('app:open-at-login', open),
+  apiState: () => ipcRenderer.invoke('api:state'),
+  apiImport: (json, sourcePath) => invoke('api:import', json, sourcePath),
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  apiRemove: () => ipcRenderer.invoke('api:remove'),
+  apiSelect: (humanizer) => ipcRenderer.invoke('api:select', humanizer),
+  humanize: (text) => invoke('humanize:run', text),
+  humanizeStop: () => ipcRenderer.send('humanize:stop'),
+  onHumanizeAttempt: (callback) => {
+    const listener = (_event: unknown, attempt: HumanizeAttempt, maxAttempts?: number) => callback(attempt, maxAttempts);
+    ipcRenderer.on('humanize:attempt', listener);
+    return () => ipcRenderer.removeListener('humanize:attempt', listener);
+  },
+  onHumanizeProgress: (callback) => {
+    const listener = (_event: unknown, message: string) => callback(message);
+    ipcRenderer.on('humanize:progress', listener);
+    return () => ipcRenderer.removeListener('humanize:progress', listener);
+  },
+};
+
+contextBridge.exposeInMainWorld('desktop', bridge);

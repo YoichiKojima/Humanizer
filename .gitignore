@@ -1,0 +1,6 @@
+node_modules
+dist
+dist-electron
+# Holds the API keys: copy humanizer.api.example.json to humanizer.api.json and fill it in.
+humanizer.api.json
+release
