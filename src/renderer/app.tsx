@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { Check, ChevronDown, ClipboardPaste, History, Info, Loader2, Minus, Pin, Power, Settings, TriangleAlert, WandSparkles, X } from 'lucide-react';
+import { Check, ChevronDown, ClipboardPaste, History, Info, Loader2, Minus, Pin, Power, ScanSearch, Settings, TriangleAlert, WandSparkles, X } from 'lucide-react';
 import { GhostIcon, OpacityRange } from './controls';
 import { HistoryView, saveRun, type SavedRun } from './history';
 import { CONFIRM_NEVER_TRAY, SettingsView, TRAY_MODE_CHANGED } from './settings-view';
 import { bestOf, ResultModal } from './result-modal';
+import { DetectPanel, type Detection } from './detect-panel';
 import type { ApiState } from '../desktop';
 import { ThemePicker, useDismiss } from './theme';
 import { cn, dialogClass, primaryButton, secondaryButton } from './utils';
@@ -118,6 +119,9 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
   // The live run, for the IPC listeners.
   const live = useRef<SavedRun | null>(null);
   const busy = run?.status === 'running' || run?.status === 'stopping';
+  // The menu's Detect: the Content text checked as it is; null: its window is closed.
+  const [detection, setDetection] = useState<Detection | null>(null);
+  const detectRun = useRef(0);
 
   const update = (change: (run: SavedRun) => SavedRun) => {
     if (!live.current) return;
@@ -189,6 +193,27 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
     }
   }
 
+  /** Detect: every detector's verdict on the Content text as it is. */
+  async function detect() {
+    const text = content.trim();
+    if (!text) return;
+    const id = ++detectRun.current;
+    setDetection({ text, status: 'running' });
+    try {
+      const result = await window.desktop.detect(text);
+      if (id === detectRun.current) setDetection({ text, status: 'done', result });
+    } catch (err) {
+      if (id === detectRun.current) setDetection({ text, status: 'done', error: (err as Error).message });
+    }
+  }
+
+  function closeDetect() {
+    // Closing while it runs stops it.
+    detectRun.current++;
+    window.desktop.detectStop();
+    setDetection(null);
+  }
+
   function stop() {
     update((r) => ({ ...r, status: 'stopping' }));
     window.desktop.humanizeStop();
@@ -200,7 +225,7 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
       {/* On the seam between the two panels, as CamBridger's Start: it overlaps both, its ring
           (in the page's color) cutting it out of their edges. */}
       <div className="relative z-10 -my-4 flex justify-center">
-        <HumanizeButton busy={busy} count={run?.attempts.length ?? 0} canRun={!!content.trim()} onRun={() => void humanize()} onShow={() => setShown(true)} onOpenSettings={onOpenSettings} />
+        <HumanizeButton busy={busy} count={run?.attempts.length ?? 0} canRun={!!content.trim()} onRun={() => void humanize()} onDetect={() => void detect()} onShow={() => setShown(true)} onOpenSettings={onOpenSettings} />
       </div>
       <TextPanel
         id="content"
@@ -221,6 +246,7 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
           )
         }
       />
+      <DetectPanel detection={active ? detection : null} onAgain={() => void detect()} onClose={closeDetect} />
       <ResultModal
         // Not over another page: it waits until the main page is back.
         run={shown && active ? run : null}
@@ -241,7 +267,7 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
  * with it at once, and makes it the one Humanize uses (the same choice as in Settings). While a run goes on it reads "Humanizing (n)…"
  * and shows the results.
  */
-function HumanizeButton({ busy, count, canRun, onRun, onShow, onOpenSettings }: { busy: boolean; count: number; canRun: boolean; onRun: () => void; onShow: () => void; onOpenSettings: () => void }) {
+function HumanizeButton({ busy, count, canRun, onRun, onDetect, onShow, onOpenSettings }: { busy: boolean; count: number; canRun: boolean; onRun: () => void; onDetect: () => void; onShow: () => void; onOpenSettings: () => void }) {
   const [open, setOpen] = useState(false);
   const [api, setApi] = useState<ApiState | null>(null);
   const ref = useDismiss(open, () => setOpen(false));
@@ -309,6 +335,20 @@ function HumanizeButton({ busy, count, canRun, onRun, onShow, onOpenSettings }: 
           ) : (
             <p className="px-3 pb-2 text-xs text-muted-foreground">{api?.error ?? 'No humanizers yet: import the API JSON in Settings.'}</p>
           )}
+          <div className="my-1 h-px bg-border" />
+          <button
+            type="button"
+            disabled={!canRun}
+            title={canRun ? 'Check the Content text with every AI detector, without humanizing' : 'Type some Content first'}
+            onClick={() => {
+              setOpen(false);
+              onDetect();
+            }}
+            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+          >
+            <ScanSearch className="size-4" aria-hidden />
+            Detect
+          </button>
           <div className="my-1 h-px bg-border" />
           <button
             type="button"

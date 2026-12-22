@@ -3,7 +3,7 @@ import path from 'node:path';
 import { appIcon } from './app-icon';
 import { hotkeyList, registerHotkeys } from './hotkeys';
 import { watchInvisible, windowFor } from './invisible-prompt';
-import { apiImport, apiRemove, apiSelect, apiState, humanize, humanizeStop } from './humanize';
+import { apiImport, apiRemove, apiSelect, apiState, detect, detectStop, humanize, humanizeStop } from './humanize';
 import { setUpTray, showWindow, trayMode, trayPlatform } from './tray';
 import {
   isGhost,
@@ -145,6 +145,8 @@ ipcMain.handle('humanize:run', (event, text: unknown) => {
   )(event);
 });
 ipcMain.on('humanize:stop', () => humanizeStop());
+ipcMain.handle('detect:run', answer(detect));
+ipcMain.on('detect:stop', () => detectStop());
 
 void app.whenReady().then(() => {
   if (!firstCopy) return;

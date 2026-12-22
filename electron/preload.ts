@@ -45,6 +45,8 @@ const bridge: DesktopBridge = {
   apiSelect: (humanizer) => ipcRenderer.invoke('api:select', humanizer),
   humanize: (text) => invoke('humanize:run', text),
   humanizeStop: () => ipcRenderer.send('humanize:stop'),
+  detect: (text) => invoke('detect:run', text),
+  detectStop: () => ipcRenderer.send('detect:stop'),
   onHumanizeAttempt: (callback) => {
     const listener = (_event: unknown, attempt: HumanizeAttempt, maxAttempts?: number) => callback(attempt, maxAttempts);
     ipcRenderer.on('humanize:attempt', listener);

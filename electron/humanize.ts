@@ -1,7 +1,7 @@
 import { app, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ApiState, DetectorCheck, HumanizeAttempt, HumanizeReport, HumanizeResult } from '../src/desktop';
+import type { ApiState, DetectorCheck, DetectResult, HumanizeAttempt, HumanizeReport, HumanizeResult } from '../src/desktop';
 
 // The Humanize API: every API is described in one JSON (humanizer.api.json; see
 // humanizer.api.example.json), imported in Settings:
@@ -303,5 +303,34 @@ export async function humanize(
     return { text: best.text, report };
   } finally {
     if (running === controller) running = null;
+  }
+}
+
+// ---- Detect only ----
+
+// The detection in progress (one at a time): closing its window aborts it.
+let detecting: AbortController | null = null;
+
+export function detectStop(): void {
+  detecting?.abort();
+}
+
+/**
+ * The menu's Detect: checks `text` as it is with every detector in the API JSON (no humanizing).
+ * Stopped (detectStop), it rejects with "Stopped.".
+ */
+export async function detect(text: unknown): Promise<DetectResult> {
+  if (typeof text !== 'string' || !text.trim()) throw new Error('Type some Content first.');
+  const { detectors } = readConfig(readSaved());
+  if (detectors.length === 0) throw new Error('No detectors in the API JSON: add some to "detectors" in Settings.');
+  detecting?.abort();
+  const controller = new AbortController();
+  detecting = controller;
+  try {
+    const checks = await Promise.all(detectors.map((d) => check(d, text.trim(), controller.signal)));
+    if (controller.signal.aborted) throw new Error('Stopped.');
+    return { checks, passed: passedAll(checks), worst: worstOf(checks) };
+  } finally {
+    if (detecting === controller) detecting = null;
   }
 }

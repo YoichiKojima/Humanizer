@@ -38,6 +38,10 @@ export type DesktopBridge = {
   humanize: (text: string) => Promise<HumanizeResult>;
   /** Stops the run in progress: humanize() then rejects with "Stopped.". */
   humanizeStop: () => void;
+  /** The menu's Detect: every detector's verdict on `text` as it is (no humanizing). */
+  detect: (text: string) => Promise<DetectResult>;
+  /** Stops the detection in progress: detect() then rejects with "Stopped.". */
+  detectStop: () => void;
   /** Each result as the tool checks it, while Humanize runs. Returns an unsubscribe. */
   onHumanizeAttempt: (callback: (attempt: HumanizeAttempt, maxAttempts?: number) => void) => () => void;
   /** The tool's progress messages while Humanize runs. Returns an unsubscribe. */
@@ -78,5 +82,7 @@ export type HumanizeAttempt = {
   worst: number;
   error?: string;
 };
+/** Detect only: every detector's verdict; passed and worst as for an attempt. */
+export type DetectResult = { checks: DetectorCheck[]; passed: boolean; worst: number };
 export type HumanizeReport = { passed: boolean; chosen: number; maxAttempts: number; original: string; text: string; attempts: HumanizeAttempt[]; stopped?: boolean };
 export type HumanizeResult = { text: string; report?: HumanizeReport };

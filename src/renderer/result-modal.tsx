@@ -218,7 +218,7 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
  * is hovered (or the bar dragged). Drawn here rather than by the browser, whose scrollbar doesn't
  * reliably repaint when only hovering changes its look.
  */
-function ThinScroll({ className, children }: { className?: string; children: React.ReactNode }) {
+export function ThinScroll({ className, children }: { className?: string; children: React.ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [thumb, setThumb] = useState<{ top: number; height: number } | null>(null);
@@ -504,7 +504,7 @@ function Attempts({ original, attempts, chosen }: { original: string; attempts: 
 }
 
 /** The detectors' verdicts. Clicking one opens its whole answer under it, and closes any other. */
-function CheckList({ checks, className }: { checks: DetectorCheck[]; className?: string }) {
+export function CheckList({ checks, className }: { checks: DetectorCheck[]; className?: string }) {
   const [openName, setOpenName] = useState<string | null>(null);
   return (
     <ul className={cn('divide-y divide-border rounded-md bg-muted/40 px-2.5', className)}>
