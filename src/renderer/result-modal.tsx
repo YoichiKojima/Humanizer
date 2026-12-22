@@ -433,7 +433,7 @@ function Status({ run, count, chosen }: { run: HumanizeRun; count: number; chose
       <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
         <CircleCheck className="size-3.5 shrink-0" aria-hidden />
         Passed every detector on result {chosen.attempt}
-        {chosen.meaning?.same ? ', with the same meaning as the original.' : '.'}
+        {chosen.meaning?.correctedFrom !== undefined ? `, with the meaning of result ${chosen.meaning.correctedFrom} put right by Codex.` : chosen.meaning?.same ? ', with the same meaning as the original.' : '.'}
       </p>
     );
   }
@@ -568,7 +568,7 @@ function Attempts({ original, attempts, chosen }: { original: string; attempts: 
             <span className="ml-auto shrink-0">{verdictBadge(attempt)}</span>
           </div>
           {attempt.error && <p className="mt-2 text-xs break-words text-destructive">{attempt.error}</p>}
-          {attempt.checks.length > 0 && (
+          {(attempt.checks.length > 0 || attempt.meaning) && (
             <CheckList checks={attempt.checks} meaning={attempt.meaning} className="mt-2" />
           )}
           {attempt.text && (
@@ -649,7 +649,9 @@ function MeaningRow({ meaning, open, onToggle }: { meaning: MeaningCheck; open: 
           ) : meaning.same ? (
             <span className="font-semibold">Same as the original</span>
           ) : meaning.correctedIn !== undefined ? (
-            <span className="font-semibold text-red-600 dark:text-red-400">Changed · corrected in result {meaning.correctedIn}</span>
+            <span className="font-semibold text-red-600 dark:text-red-400">
+              Changed in {changes || 1} place{changes === 1 || !changes ? '' : 's'} · corrected in result {meaning.correctedIn}
+            </span>
           ) : (
             <span className="font-semibold text-red-600 dark:text-red-400">
               Changed in {changes || 1} place{changes === 1 || !changes ? '' : 's'}
@@ -730,6 +732,8 @@ function verdictBadge(attempt: HumanizeAttempt) {
   if (attempt.error) return <Badge tone="bad">Failed</Badge>;
   if (attempt.meaning?.pending) return <Badge tone="warn">Checking meaning…</Badge>;
   if (attempt.meaning?.same === false) return <Badge tone="bad">Meaning changed</Badge>;
+  // Codex's correction, before the detectors answer.
+  if (attempt.meaning?.correctedFrom !== undefined && attempt.checks.length === 0 && !attempt.passed) return <Badge tone="warn">Checking AI…</Badge>;
   if (attempt.passed) return <Badge tone="good">Passed</Badge>;
   return <Badge tone="warn">Not passed · {round(attempt.worst)}% AI</Badge>;
 }

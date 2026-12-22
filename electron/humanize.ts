@@ -264,7 +264,10 @@ export function humanizeStop(): void {
 
 /**
  * The Humanize button: humanizes `text` with the chosen humanizer (read again before each result,
- * so a change mid-run applies from the next one), then checks it with its detectors, until all pass or maxAttempts is reached; every try starts from `text` itself.
+ * so a change mid-run applies from the next one), then checks it with its detectors; while Codex is
+ * signed in, a result that passes them goes to Codex, which checks its meaning against `text` and
+ * puts it right if it changed (the correction is the next result, checked by the detectors). Until one passes
+ * or maxAttempts is reached; every try starts from `text` itself.
  * With detectOriginal, `text` itself is checked first (attempt 0) by original_text_detectors (none listed: the humanizer's detectors): if it passes every detector, it
  * isn't humanized at all; either way it competes with the results for the best.
  * Answers with the first that passed, else the lowest-scoring, and a report of every try.
@@ -307,8 +310,6 @@ export async function humanize(
     }
     // The original passing: nothing to humanize.
     const originalPassed = attempts[0]?.passed === true;
-    // Codex is asked about the meaning once a run, at most (it spends the ChatGPT plan's usage).
-    let codexAsked = false;
     for (let n = 1; !originalPassed && n <= maxAttempts; n++) {
       if (signal.aborted) break;
       // The humanizer picked now: changing it mid-run applies from the next result.
@@ -333,9 +334,10 @@ export async function humanize(
       const checks = await Promise.all(detectors.map((d) => check(d, output, signal)));
       if (signal.aborted) break;
       const passed = passedAll(checks);
-      // The first result to pass every detector: Codex is asked (once a run) whether it keeps the
-      // original's meaning; until it answers, it isn't passed.
-      const askCodex = passed && !codexAsked && codexReady();
+      // Each result that passes every detector goes to Codex once: does it keep the original's
+      // meaning? (One detected as AI isn't sent: it's humanized again anyway.) Until Codex answers,
+      // it isn't passed.
+      const askCodex = passed && codexReady();
       const attempt: HumanizeAttempt = {
         attempt: n,
         humanizer: humanizer.name,
@@ -343,56 +345,71 @@ export async function humanize(
         checks,
         passed: passed && !askCodex,
         worst: worstOf(checks),
-        ...(askCodex
-          ? { meaning: { same: null, summary: '', changes: [], pending: true } }
-          : passed && codexAsked
-            ? { meaning: { same: null, summary: '', changes: [], error: 'Codex is asked once a run: not checked.' } }
-            : {}),
+        ...(askCodex && { meaning: { same: null, summary: '', changes: [], pending: true } }),
       };
       attempts.push(attempt);
       listeners.onAttempt?.(attempt, maxAttempts);
       step(checks.map(describe).join(', ') || 'no detectors');
-      if (askCodex) {
-        codexAsked = true;
-        step('checking the meaning against the original with Codex…');
-        const { check: meaning, corrected } = await codexMeaning(input, output, signal);
-        if (signal.aborted) break;
-        attempt.meaning = meaning;
-        // Couldn't ask Codex: the detectors' verdict stands.
-        attempt.passed = meaning.same !== false;
-        if (meaning.same === null) step(`couldn't check the meaning: ${meaning.error}`);
-        // Changed: Codex's corrected text (the humanizer's wording, the original's meaning) is the
-        // next result, checked by the same detectors. It counts as one of the tries.
-        if (meaning.same === false && corrected && n < maxAttempts) {
-          const from = n++;
-          attempt.meaning = { ...meaning, correctedIn: n };
-          listeners.onAttempt?.(attempt, maxAttempts);
-          step(`the meaning changed: Codex corrected it, checking with ${detectors.length} AI detectors…`);
-          const fixedChecks = await Promise.all(detectors.map((d) => check(d, corrected, signal)));
-          if (signal.aborted) break;
-          const fixed: HumanizeAttempt = {
-            attempt: n,
-            humanizer: 'Codex',
-            text: corrected,
-            checks: fixedChecks,
-            passed: passedAll(fixedChecks),
-            worst: worstOf(fixedChecks),
-            meaning: { same: true, summary: `Result ${from} with its meaning put right by Codex.`, changes: [], correctedFrom: from },
-          };
-          attempts.push(fixed);
-          listeners.onAttempt?.(fixed, maxAttempts);
-          step(`Codex's correction: ${fixedChecks.map(describe).join(', ') || 'no detectors'}${fixed.passed ? '' : ': trying again…'}`);
-          if (fixed.passed) break;
-          continue;
-        }
-        if (meaning.same === false) step('the meaning changed: trying again…');
-        listeners.onAttempt?.(attempt, maxAttempts);
+      if (!askCodex) {
+        if (passed) break;
+        continue;
       }
-      if (attempt.passed) break;
+      step('checking the meaning against the original with Codex…');
+      const { check: meaning, corrected } = await codexMeaning(input, output, signal);
+      if (signal.aborted) {
+        attempt.meaning = undefined;
+        attempt.error = 'Stopped before Codex checked its meaning.';
+        listeners.onAttempt?.(attempt, maxAttempts);
+        break;
+      }
+      // Same meaning, or Codex couldn't be asked (the detectors' verdict stands): passed.
+      if (meaning.same !== false) {
+        attempt.meaning = meaning;
+        attempt.passed = true;
+        if (meaning.same === null) step(`couldn't check the meaning: ${meaning.error}`);
+        listeners.onAttempt?.(attempt, maxAttempts);
+        break;
+      }
+      // Changed, and no correction: humanize again.
+      if (!corrected) {
+        attempt.meaning = meaning;
+        listeners.onAttempt?.(attempt, maxAttempts);
+        step("the meaning changed, and Codex couldn't put it right: trying again…");
+        continue;
+      }
+      // Changed: Codex's correction (the humanizer's wording, the original's meaning) is the next
+      // result, checked by the same detectors (not by Codex again). It counts as one of the tries.
+      const from = n++;
+      attempt.meaning = { ...meaning, correctedIn: n };
+      listeners.onAttempt?.(attempt, maxAttempts);
+      const fixed: HumanizeAttempt = {
+        attempt: n,
+        humanizer: 'Codex',
+        text: corrected,
+        checks: [],
+        passed: false,
+        worst: 100,
+        meaning: { same: true, summary: `Result ${from} with its meaning put right by Codex.`, changes: [], correctedFrom: from },
+      };
+      attempts.push(fixed);
+      listeners.onAttempt?.(fixed, maxAttempts);
+      step(`the meaning changed: Codex put it right, checking with ${detectors.length} AI detectors…`);
+      const fixedChecks = await Promise.all(detectors.map((d) => check(d, corrected, signal)));
+      if (signal.aborted) {
+        fixed.error = 'Stopped before the AI detectors checked it.';
+        listeners.onAttempt?.(fixed, maxAttempts);
+        break;
+      }
+      fixed.checks = fixedChecks;
+      fixed.passed = passedAll(fixedChecks);
+      fixed.worst = worstOf(fixedChecks);
+      listeners.onAttempt?.(fixed, maxAttempts);
+      step(`Codex's correction: ${fixedChecks.map(describe).join(', ') || 'no detectors'}${fixed.passed ? '' : ': humanizing again…'}`);
+      if (fixed.passed) break;
     }
     if (signal.aborted) throw new Error('Stopped.');
     const scored = attempts.filter((a) => a.text);
-    // None passed: the lowest score, but one whose meaning changed only if there's nothing else.
+    // None passed: the lowest score, but one whose meaning was lost only if there's nothing else.
     const changed = (a: HumanizeAttempt) => a.meaning?.same === false;
     const best = scored.find((a) => a.passed) ?? scored.reduce((a, b) => (changed(a) !== changed(b) ? (changed(a) ? b : a) : b.worst < a.worst ? b : a));
     const report: HumanizeReport = { passed: best.passed, chosen: best.attempt, maxAttempts, original: input, text: best.text, attempts };

@@ -110,8 +110,8 @@ export type DetectorCheck = {
  */
 /**
  * pending: Codex is still reading it (the attempt doesn't count as passed until it answers).
- * correctedIn: the result Codex's corrected text became. correctedFrom: this result is Codex's
- * correction of that one (same meaning as the original). Codex is asked once a run: skipped says so.
+ * correctedIn: the result Codex's corrected text (the humanizer's wording, the original's meaning)
+ * became. correctedFrom: this result is Codex's correction of that one.
  */
 export type MeaningCheck = {
   same: boolean | null;
@@ -131,9 +131,9 @@ export type HumanizeAttempt = {
   humanizer?: string;
   text: string;
   checks: DetectorCheck[];
-  /** Codex's meaning check: only for a result that passed every detector, while Codex is signed in. */
+  /** Codex's meaning check: each result that passed every detector, while Codex is signed in. */
   meaning?: MeaningCheck;
-  /** Every detector passed, and the meaning wasn't found changed. */
+  /** Every detector passed, and the meaning wasn't lost. */
   passed: boolean;
   worst: number;
   error?: string;

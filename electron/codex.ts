@@ -437,7 +437,7 @@ const MEANING_SCHEMA = {
 function meaningPrompt(original: string, rewrite: string): string {
   return [
     'You compare a rewrite with its original text. Do not run commands, read files or edit anything: answer from the two blocks below only.',
-    'The rewrite was made to sound more natural. Rewording, reordering, splitting or joining sentences and a different tone are all fine.',
+    'The rewrite was made to sound more natural. Rewording, reordering, splitting or joining sentences, a different tone, and active instead of passive voice (or the other way) are all fine, as long as the facts stay the same.',
     'It must still say the same things: the same facts and claims, about the same people and things, with the same roles, names, numbers, dates, technical terms, file and code names, negations and certainty.',
     'List every place where the meaning changed: a fact turned into a different fact, a claim added, dropped or reversed, a statement about one thing now made about another, or words that no longer make sense. Ignore changes that keep the meaning.',
     'If the meaning changed, also write corrected_text: the whole rewrite with only those places fixed so it says what the original says. Keep every other word, sentence and paragraph of the rewrite exactly as it is, and write the fixes in the rewrite\'s own style (its word choice, sentence length and tone), not the original\'s phrasing. Keep its formatting, inline code and names. If the meaning is the same, corrected_text is an empty string.',
