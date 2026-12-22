@@ -40,7 +40,7 @@ function createWindow(): void {
     opacity: realOpacity(savedOpacity()),
     minWidth: 550,
     maxWidth: 750,
-    minHeight: 600,
+    minHeight: 700,
     maximizable: false,
     fullscreenable: false,
     title: 'Humanizer',

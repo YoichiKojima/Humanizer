@@ -33,11 +33,15 @@ export type HumanizeRun = {
 /**
  * The best result, the original (checked as it is) included: one that passed (every detector, and
  * the meaning kept) over one that didn't, then one whose meaning wasn't found changed, then the
- * lowest worst score (the earlier on a tie, so the original over a result).
+ * lowest worst score (the earlier on a tie, so the original over a result). While a run goes on, one
+ * still being checked (by Codex, or Codex's correction by the detectors) comes right after a passed
+ * one: it's the likely answer, so the Result tab doesn't fall back to an older one meanwhile.
  */
 export function bestOf(attempts: HumanizeAttempt[]): HumanizeAttempt | undefined {
   const changed = (a: HumanizeAttempt) => a.meaning?.same === false;
-  const better = (a: HumanizeAttempt, b: HumanizeAttempt) => (a.passed !== b.passed ? a.passed : changed(a) !== changed(b) ? !changed(a) : a.worst < b.worst);
+  const checking = (a: HumanizeAttempt) => !a.passed && !a.error && (a.meaning?.pending === true || (a.meaning?.correctedFrom !== undefined && a.checks.length === 0));
+  const better = (a: HumanizeAttempt, b: HumanizeAttempt) =>
+    a.passed !== b.passed ? a.passed : checking(a) !== checking(b) ? checking(a) : changed(a) !== changed(b) ? !changed(a) : a.worst < b.worst;
   return attempts.filter((a) => a.text).reduce<HumanizeAttempt | undefined>((best, a) => (!best || better(a, best) ? a : best), undefined);
 }
 
@@ -487,7 +491,29 @@ function piecesOf(before: string, after: string): Piece[] {
       pieces.push({ value: part.value, added: false });
     }
   }
-  return pieces;
+  return merged(pieces);
+}
+
+/**
+ * Joins new pieces split only by whitespace ("were" " " "performed") into one, so a changed phrase
+ * reads as one mark rather than a row of separate word boxes.
+ */
+function merged(pieces: Piece[]): Piece[] {
+  const out: Piece[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const piece = pieces[i];
+    const last = out[out.length - 1];
+    const next = pieces[i + 1];
+    if (last?.added && !piece.added && /^\s+$/.test(piece.value) && next?.added) {
+      last.value += piece.value + next.value;
+      last.old = [last.old, next.old].filter(Boolean).join(' ').replace(/\s+/g, ' ') || undefined;
+      i++;
+    } else if (last?.added && piece.added) {
+      last.value += piece.value;
+      last.old = [last.old, piece.old].filter(Boolean).join(' ').replace(/\s+/g, ' ') || undefined;
+    } else out.push({ ...piece });
+  }
+  return out;
 }
 
 /**
@@ -517,7 +543,7 @@ function Highlighted({ before, after, limit }: { before: string; after: string; 
                 })
               }
               onMouseLeave={() => setHover(null)}
-              className="cursor-pointer rounded-sm bg-emerald-500/20 text-emerald-800 transition-colors hover:bg-emerald-500/35 dark:text-emerald-200"
+              className="cursor-help rounded-[3px] text-emerald-700 underline decoration-emerald-500/50 decoration-[1.5px] underline-offset-[3px] box-decoration-clone transition-colors hover:bg-emerald-500/15 hover:decoration-emerald-500 dark:text-emerald-300"
             >
               {value}
             </span>
@@ -579,7 +605,7 @@ function Attempts({ original, attempts, chosen }: { original: string; attempts: 
                   <p className="text-sm leading-relaxed whitespace-pre-wrap select-text">{attempt.text}</p>
                 ) : (
                   <>
-                    <p className="text-[11px] text-muted-foreground">Green: changed from the original</p>
+                    <p className="text-[11px] text-muted-foreground">Underlined in green: changed from the original (hover to see what it replaced)</p>
                     <Highlighted before={original} after={attempt.text} />
                   </>
                 )}
