@@ -8,6 +8,7 @@ import { cn, primaryButton, secondaryButton } from './utils';
 
 const EXAMPLE = `{
   "maxAttempts": 10,
+  "original_text_detectors": ["…"],
   "humanizers": [
     { "name": "…", "url": "https://…", "headers": { "Authorization": "Bearer …" },
       "body": { "text": "{{text}}" }, "result": "result[*].text" }

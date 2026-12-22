@@ -2,12 +2,15 @@ import { app, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { commonText } from '../src/common-text';
+import { codexMeaning, codexReady } from './codex';
 import type { ApiState, DetectorCheck, DetectResult, HumanizeAttempt, HumanizeReport, HumanizeResult } from '../src/desktop';
 
 // The Humanize API: every API is described in one JSON (humanizer.api.json; see
 // humanizer.api.example.json), imported in Settings:
-//   { maxAttempts, humanizers: [{ name, url, headers?, body, result, timeoutSeconds?, detectors? }], detectors: [...] }
+//   { maxAttempts, original_text_detectors?, humanizers: [{ name, url, headers?, body, result, timeoutSeconds?, detectors? }], detectors: [...] }
 // A humanizer's "detectors" lists the detectors (by name) that check its results; without it, all do.
+// "original_text_detectors" lists those that check the original text (at the start of a run, and
+// Detect AI); without it, the humanizer's detectors check it on a run, and every detector on Detect AI.
 // Settings picks one of the humanizers by name. The Humanize button sends the Content text to it,
 // checks the result with every detector, and tries again (on the original text) until all pass,
 // up to maxAttempts times. An imported file is read again on every run, so edits to it apply at once.
@@ -22,7 +25,8 @@ type Humanizer = Api & { name: string; result?: string; detectors?: string[] };
 /** score: a path into the answer; scoreIs: "ai" (% AI, lower is better) or "human"; pass: { below } or { above }. */
 /** scale: what the score is multiplied by first (100 for a 0–1 score), so it reads as a percent; pass is in those units. */
 type Detector = Api & { name: string; score: string; scoreIs?: 'ai' | 'human'; scale?: number; pass: { below?: number; above?: number }; enabled?: boolean };
-type Config = { maxAttempts: number; humanizers: Humanizer[]; detectors: Detector[] };
+/** originalDetectors: original_text_detectors, enabled ones only (not given: undefined). */
+type Config = { maxAttempts: number; humanizers: Humanizer[]; detectors: Detector[]; originalDetectors?: Detector[] };
 
 /** What's saved (userData/api.json): the imported file's path, or the pasted JSON; and the humanizer picked. */
 type Saved = { path?: string; json?: string; humanizer?: string };
@@ -68,6 +72,12 @@ function parseConfig(text: string): Config {
     const unknown = h.detectors.find((name) => !all.some((d) => d.name === name));
     if (unknown) throw new Error(`Humanizer "${h.name}" lists a detector "${unknown}", but no detector has that name.`);
   }
+  const original = json.original_text_detectors;
+  if (original !== undefined) {
+    if (!Array.isArray(original) || !original.every((name) => typeof name === 'string')) throw new Error('"original_text_detectors" must be a list of detector names.');
+    const unknown = original.find((name) => !all.some((d) => d.name === name));
+    if (unknown) throw new Error(`"original_text_detectors" lists a detector "${unknown}", but no detector has that name.`);
+  }
   const detectors = all.filter((d) => d.enabled !== false);
   for (const d of detectors) {
     if (d.scale !== undefined && (typeof d.scale !== 'number' || !Number.isFinite(d.scale) || d.scale <= 0)) throw new Error(`Detector "${d.name}": "scale" must be a positive number.`);
@@ -75,7 +85,12 @@ function parseConfig(text: string): Config {
     if (typeof d.pass?.below !== 'number' && typeof d.pass?.above !== 'number') throw new Error(`Detector "${d.name}" needs "pass": { "below": n } or { "above": n }.`);
   }
   const max = Number(json.maxAttempts);
-  return { maxAttempts: Number.isFinite(max) ? Math.min(100, Math.max(1, Math.round(max))) : 10, humanizers: humanizers as Humanizer[], detectors };
+  return {
+    maxAttempts: Number.isFinite(max) ? Math.min(100, Math.max(1, Math.round(max))) : 10,
+    humanizers: humanizers as Humanizer[],
+    detectors,
+    originalDetectors: Array.isArray(original) ? detectors.filter((d) => original.includes(d.name)) : undefined,
+  };
 }
 
 /** The detectors that check a humanizer's results: those it lists (if enabled), else all. */
@@ -248,9 +263,9 @@ export function humanizeStop(): void {
 }
 
 /**
- * The Humanize button: humanizes `text` with the chosen humanizer, then checks it with every
- * detector, until all pass or maxAttempts is reached; every try starts from `text` itself.
- * With detectOriginal, `text` itself is checked first (attempt 0): if it passes every detector, it
+ * The Humanize button: humanizes `text` with the chosen humanizer (read again before each result,
+ * so a change mid-run applies from the next one), then checks it with its detectors, until all pass or maxAttempts is reached; every try starts from `text` itself.
+ * With detectOriginal, `text` itself is checked first (attempt 0) by original_text_detectors (none listed: the humanizer's detectors): if it passes every detector, it
  * isn't humanized at all; either way it competes with the results for the best.
  * Answers with the first that passed, else the lowest-scoring, and a report of every try.
  * `onProgress` hears what it's doing; `onAttempt`, each result as it's checked.
@@ -264,21 +279,25 @@ export async function humanize(
   if (typeof text !== 'string' || !text.trim()) throw new Error('Type some Content first.');
   const saved = readSaved();
   const config = readConfig(saved);
-  const humanizer = config.humanizers.find((h) => h.name === saved.humanizer);
-  if (!humanizer) throw new Error(saved.humanizer ? `No humanizer named "${saved.humanizer}" in the API JSON. Pick one in Settings.` : 'Pick a humanizer in Settings first.');
+  const first = config.humanizers.find((h) => h.name === saved.humanizer);
+  if (!first) throw new Error(saved.humanizer ? `No humanizer named "${saved.humanizer}" in the API JSON. Pick one in Settings.` : 'Pick a humanizer in Settings first.');
 
   running?.abort();
   const controller = new AbortController();
   running = controller;
   const { signal } = controller;
   const { maxAttempts } = config;
-  const detectors = detectorsFor(config, humanizer);
+  // Read again before each result, so a humanizer picked during the run is used from the next one
+  // (one no longer in the API JSON: the last one used goes on).
+  let last = first;
+  const current = () => (last = config.humanizers.find((h) => h.name === readSaved().humanizer) ?? last);
+  const originalDetectors = config.originalDetectors ?? detectorsFor(config, first);
   const input = clean(text);
   const attempts: HumanizeAttempt[] = [];
   try {
-    if (options.detectOriginal && detectors.length) {
-      listeners.onProgress?.(`Checking the original with ${detectors.length} AI detectors…`);
-      const checks = await Promise.all(detectors.map((d) => check(d, input, signal)));
+    if (options.detectOriginal && originalDetectors.length) {
+      listeners.onProgress?.(`Checking the original with ${originalDetectors.length} AI detectors…`);
+      const checks = await Promise.all(originalDetectors.map((d) => check(d, input, signal)));
       if (!signal.aborted) {
         const original: HumanizeAttempt = { attempt: 0, original: true, text: input, checks, passed: passedAll(checks), worst: worstOf(checks) };
         attempts.push(original);
@@ -288,8 +307,13 @@ export async function humanize(
     }
     // The original passing: nothing to humanize.
     const originalPassed = attempts[0]?.passed === true;
+    // Codex is asked about the meaning once a run, at most (it spends the ChatGPT plan's usage).
+    let codexAsked = false;
     for (let n = 1; !originalPassed && n <= maxAttempts; n++) {
       if (signal.aborted) break;
+      // The humanizer picked now: changing it mid-run applies from the next result.
+      const humanizer = current();
+      const detectors = detectorsFor(config, humanizer);
       const step = (message: string) => listeners.onProgress?.(`Attempt ${n}/${maxAttempts}: ${message}`);
       step(`humanizing with ${humanizer.name}…`);
       let output: string;
@@ -309,15 +333,68 @@ export async function humanize(
       const checks = await Promise.all(detectors.map((d) => check(d, output, signal)));
       if (signal.aborted) break;
       const passed = passedAll(checks);
-      const attempt: HumanizeAttempt = { attempt: n, humanizer: humanizer.name, text: output, checks, passed, worst: worstOf(checks) };
+      // The first result to pass every detector: Codex is asked (once a run) whether it keeps the
+      // original's meaning; until it answers, it isn't passed.
+      const askCodex = passed && !codexAsked && codexReady();
+      const attempt: HumanizeAttempt = {
+        attempt: n,
+        humanizer: humanizer.name,
+        text: output,
+        checks,
+        passed: passed && !askCodex,
+        worst: worstOf(checks),
+        ...(askCodex
+          ? { meaning: { same: null, summary: '', changes: [], pending: true } }
+          : passed && codexAsked
+            ? { meaning: { same: null, summary: '', changes: [], error: 'Codex is asked once a run: not checked.' } }
+            : {}),
+      };
       attempts.push(attempt);
       listeners.onAttempt?.(attempt, maxAttempts);
       step(checks.map(describe).join(', ') || 'no detectors');
-      if (passed) break;
+      if (askCodex) {
+        codexAsked = true;
+        step('checking the meaning against the original with Codex…');
+        const { check: meaning, corrected } = await codexMeaning(input, output, signal);
+        if (signal.aborted) break;
+        attempt.meaning = meaning;
+        // Couldn't ask Codex: the detectors' verdict stands.
+        attempt.passed = meaning.same !== false;
+        if (meaning.same === null) step(`couldn't check the meaning: ${meaning.error}`);
+        // Changed: Codex's corrected text (the humanizer's wording, the original's meaning) is the
+        // next result, checked by the same detectors. It counts as one of the tries.
+        if (meaning.same === false && corrected && n < maxAttempts) {
+          const from = n++;
+          attempt.meaning = { ...meaning, correctedIn: n };
+          listeners.onAttempt?.(attempt, maxAttempts);
+          step(`the meaning changed: Codex corrected it, checking with ${detectors.length} AI detectors…`);
+          const fixedChecks = await Promise.all(detectors.map((d) => check(d, corrected, signal)));
+          if (signal.aborted) break;
+          const fixed: HumanizeAttempt = {
+            attempt: n,
+            humanizer: 'Codex',
+            text: corrected,
+            checks: fixedChecks,
+            passed: passedAll(fixedChecks),
+            worst: worstOf(fixedChecks),
+            meaning: { same: true, summary: `Result ${from} with its meaning put right by Codex.`, changes: [], correctedFrom: from },
+          };
+          attempts.push(fixed);
+          listeners.onAttempt?.(fixed, maxAttempts);
+          step(`Codex's correction: ${fixedChecks.map(describe).join(', ') || 'no detectors'}${fixed.passed ? '' : ': trying again…'}`);
+          if (fixed.passed) break;
+          continue;
+        }
+        if (meaning.same === false) step('the meaning changed: trying again…');
+        listeners.onAttempt?.(attempt, maxAttempts);
+      }
+      if (attempt.passed) break;
     }
     if (signal.aborted) throw new Error('Stopped.');
     const scored = attempts.filter((a) => a.text);
-    const best = scored.find((a) => a.passed) ?? scored.reduce((a, b) => (b.worst < a.worst ? b : a));
+    // None passed: the lowest score, but one whose meaning changed only if there's nothing else.
+    const changed = (a: HumanizeAttempt) => a.meaning?.same === false;
+    const best = scored.find((a) => a.passed) ?? scored.reduce((a, b) => (changed(a) !== changed(b) ? (changed(a) ? b : a) : b.worst < a.worst ? b : a));
     const report: HumanizeReport = { passed: best.passed, chosen: best.attempt, maxAttempts, original: input, text: best.text, attempts };
     return { text: best.text, report };
   } finally {
@@ -335,13 +412,14 @@ export function detectStop(): void {
 }
 
 /**
- * Detect AI: checks `text` as it is with every detector in the API JSON (no humanizing).
+ * Detect AI: checks `text` as it is with the original_text_detectors (none listed: every detector) in the API JSON (no humanizing).
  * Stopped (detectStop), it rejects with "Stopped.".
  */
 export async function detect(text: unknown): Promise<DetectResult> {
   if (typeof text !== 'string' || !text.trim()) throw new Error('Type some Content first.');
-  const { detectors } = readConfig(readSaved());
-  if (detectors.length === 0) throw new Error('No detectors in the API JSON: add some to "detectors" in Settings.');
+  const config = readConfig(readSaved());
+  const detectors = config.originalDetectors ?? config.detectors;
+  if (detectors.length === 0) throw new Error(config.originalDetectors ? 'No enabled detectors in "original_text_detectors" in the API JSON.' : 'No detectors in the API JSON: add some to "detectors" in Settings.');
   detecting?.abort();
   const controller = new AbortController();
   detecting = controller;

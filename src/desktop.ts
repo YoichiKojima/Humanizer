@@ -49,7 +49,36 @@ export type DesktopBridge = {
   onHumanizeAttempt: (callback: (attempt: HumanizeAttempt, maxAttempts?: number) => void) => () => void;
   /** The tool's progress messages while Humanize runs. Returns an unsubscribe. */
   onHumanizeProgress: (callback: (message: string) => void) => () => void;
+  /** Settings → Codex: whether the Codex CLI is signed in (electron/codex.ts). */
+  codexState: () => Promise<CodexState>;
+  /** Runs `codex login` (ChatGPT, in the browser); resolves once signed in. Rejects with why not. */
+  codexLogin: () => Promise<CodexState>;
+  /** The ChatGPT plan's 5-hour and weekly usage (asks Codex; a few seconds). Rejects without a ChatGPT sign-in. */
+  codexLimits: () => Promise<CodexLimits>;
+  /** Use this PC's Codex sign-in, or the app's own (another account). */
+  codexSetSource: (source: CodexSource) => Promise<CodexState>;
+  /** Signs Humanizer out: stops using this PC's Codex (~/.codex stays signed in), or signs its own login out. */
+  codexLogout: () => Promise<CodexState>;
+  /** Check Instructions: Codex says, rule by rule, whether `content` follows `instructions`. */
+  codexCheck: (instructions: string, content: string) => Promise<InstructionCheck>;
+  /** Stops the check in progress: codexCheck() then rejects with "Stopped.". */
+  codexCheckStop: () => void;
+  /** Stops the sign-in in progress: codexLogin() then rejects with "Sign-in cancelled.". */
+  codexLoginCancel: () => void;
+  /** Opens the sign-in page again, if the browser didn't open. */
+  codexOpenLoginUrl: () => void;
+  /** The sign-in page's address, once `codex login` gives it. Returns an unsubscribe. */
+  onCodexLoginUrl: (callback: (url: string) => void) => () => void;
 };
+
+/** pc: this PC's Codex (~/.codex); custom: the app's own sign-in, for another account; none: signed out of Humanizer. */
+export type CodexSource = 'pc' | 'custom' | 'none';
+/**
+ * The Codex CLI's sign-in (electron/codex.ts), never its tokens. method: how auth.json signs in;
+ * name, email, plan: the ChatGPT account's ("plus", "pro", …); cli: the installed CLI's version, or null when it isn't installed;
+ * signingIn: `codex login` is running.
+ */
+export type CodexState = { source: CodexSource; name?: string; email?: string; plan?: string; signedIn: boolean; method?: 'chatgpt' | 'apikey'; authFile: string; cli: string | null; signingIn: boolean; loginUrl?: string };
 
 declare global {
   interface Window {
@@ -75,6 +104,24 @@ export type DetectorCheck = {
   /** The detector's whole answer: its HTTP status, then its body. */
   response?: string;
 };
+/**
+ * Codex's verdict on whether a result keeps the original's meaning (electron/codex.ts). same: null
+ * when Codex couldn't be asked (error says why); changes: each place the meaning changed.
+ */
+/**
+ * pending: Codex is still reading it (the attempt doesn't count as passed until it answers).
+ * correctedIn: the result Codex's corrected text became. correctedFrom: this result is Codex's
+ * correction of that one (same meaning as the original). Codex is asked once a run: skipped says so.
+ */
+export type MeaningCheck = {
+  same: boolean | null;
+  summary: string;
+  changes: { original: string; rewrite: string; problem: string }[];
+  error?: string;
+  pending?: boolean;
+  correctedIn?: number;
+  correctedFrom?: number;
+};
 export type HumanizeAttempt = {
   /** 1, 2, …; the original text, checked as it is: 0. */
   attempt: number;
@@ -84,6 +131,9 @@ export type HumanizeAttempt = {
   humanizer?: string;
   text: string;
   checks: DetectorCheck[];
+  /** Codex's meaning check: only for a result that passed every detector, while Codex is signed in. */
+  meaning?: MeaningCheck;
+  /** Every detector passed, and the meaning wasn't found changed. */
   passed: boolean;
   worst: number;
   error?: string;
@@ -92,3 +142,12 @@ export type HumanizeAttempt = {
 export type DetectResult = { checks: DetectorCheck[]; passed: boolean; worst: number };
 export type HumanizeReport = { passed: boolean; chosen: number; maxAttempts: number; original: string; text: string; attempts: HumanizeAttempt[]; stopped?: boolean };
 export type HumanizeResult = { text: string; report?: HumanizeReport };
+
+/** One usage window: label "5-hour" or "Weekly"; resetsAt in ms. */
+export type CodexLimitWindow = { label: string; usedPercent: number; resetsAt: number | null };
+/** allowed: whether the plan can be used now (null: unknown). plan: "plus", "pro", …. */
+export type CodexLimits = { plan: string | null; allowed: boolean | null; windows: CodexLimitWindow[] };
+
+/** Check Instructions (electron/codex.ts): each rule of the Instructions, and whether the Content follows it. */
+export type InstructionRule = { rule: string; passed: boolean; note: string };
+export type InstructionCheck = { passed: boolean; summary: string; rules: InstructionRule[] };

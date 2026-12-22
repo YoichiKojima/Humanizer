@@ -57,6 +57,20 @@ const bridge: DesktopBridge = {
     ipcRenderer.on('humanize:progress', listener);
     return () => ipcRenderer.removeListener('humanize:progress', listener);
   },
+  codexState: () => ipcRenderer.invoke('codex:state'),
+  codexLogin: () => invoke('codex:login'),
+  codexLimits: () => invoke('codex:limits'),
+  codexSetSource: (source) => ipcRenderer.invoke('codex:source', source),
+  codexLogout: () => invoke('codex:logout'),
+  codexCheck: (instructions, content) => invoke('codex:check', instructions, content),
+  codexCheckStop: () => ipcRenderer.send('codex:check-stop'),
+  codexLoginCancel: () => ipcRenderer.send('codex:login-cancel'),
+  codexOpenLoginUrl: () => ipcRenderer.send('codex:open-login-url'),
+  onCodexLoginUrl: (callback) => {
+    const listener = (_event: unknown, url: string) => callback(url);
+    ipcRenderer.on('codex:login-url', listener);
+    return () => ipcRenderer.removeListener('codex:login-url', listener);
+  },
 };
 
 contextBridge.exposeInMainWorld('desktop', bridge);

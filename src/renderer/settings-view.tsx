@@ -1,6 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
+
+/** A Settings section that can be opened to (scrolled to and highlighted). */
+export type SettingsTarget = 'api' | 'codex';
 import { ArrowLeft, Pin } from 'lucide-react';
 import type { HotkeyInfo, TrayMode } from '../desktop';
+import { CodexLimits, CodexSetting } from './codex-setting';
 import { GhostIcon, OpacityRange } from './controls';
 import { HISTORY_MAX_LIMIT, useHistorySettings } from './history';
 import { HumanizeApiSetting } from './humanize-api';
@@ -8,9 +12,29 @@ import { SWATCHES, THEMES, useTheme, type ThemeId } from './theme';
 import { cn } from './utils';
 import { useGhost, useOpacity, usePinned } from './window-look';
 
-function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+/** Every section's card: highlighted when Settings was opened to it. */
+const card = (highlight?: boolean) =>
+  cn('scroll-mt-4 rounded-xl bg-card p-4 text-card-foreground ring-1 transition-shadow duration-500', highlight ? 'ring-2 ring-primary' : 'ring-foreground/10');
+
+/** aside: a column at the right, beside the title, description and content; under them in a narrow window. */
+function Section({ id, highlight, title, description, aside, children }: { id?: string; highlight?: boolean; title: string; description?: string; aside?: ReactNode; children: ReactNode }) {
+  if (aside) {
+    return (
+      <section id={id} className={cn('@container', card(highlight))}>
+        <div className="flex flex-col gap-3 @sm:flex-row @sm:items-stretch @sm:gap-4">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold">{title}</h2>
+            {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
+            <div className="mt-3">{children}</div>
+          </div>
+          {/* empty:hidden: no rule when the aside shows nothing (Codex signed out). */}
+          <div className="flex shrink-0 items-center border-t border-border pt-3 empty:hidden @sm:border-t-0 @sm:border-l @sm:pt-0 @sm:pl-4">{aside}</div>
+        </div>
+      </section>
+    );
+  }
   return (
-    <section className="rounded-xl bg-card p-4 text-card-foreground ring-1 ring-foreground/10">
+    <section id={id} className={card(highlight)}>
       <h2 className="text-sm font-semibold">{title}</h2>
       {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
       <div className="mt-3">{children}</div>
@@ -253,9 +277,22 @@ function HistorySetting() {
   );
 }
 
-export function SettingsView({ onBack }: { onBack: () => void }) {
+/** target: the section to scroll to and highlight for a moment (from "Open Settings" elsewhere). */
+export function SettingsView({ onBack, target }: { onBack: () => void; target?: SettingsTarget | null }) {
+  const [highlight, setHighlight] = useState<SettingsTarget | null>(null);
+  useEffect(() => {
+    if (!target) return;
+    // After this render, so the section is there to scroll to.
+    const frame = requestAnimationFrame(() => document.getElementById(`settings-${target}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    setHighlight(target);
+    const timer = setTimeout(() => setHighlight(null), 1800);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [target]);
   return (
-    <main className="mx-auto flex w-full max-w-xl flex-col gap-4 p-4">
+    <main className="flex w-full flex-col gap-4 p-4">
       <header>
         <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground">
           <ArrowLeft className="size-4" aria-hidden />
@@ -266,10 +303,16 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
       </header>
 
       <Section
+        id="settings-api"
+        highlight={highlight === 'api'}
         title="Humanize API"
         description="Import the API JSON: its humanizers, the AI detectors that check each result, and how many tries. The Humanize button uses the humanizer you pick here."
       >
         <HumanizeApiSetting />
+      </Section>
+
+      <Section id="settings-codex" highlight={highlight === 'codex'} title="Codex" description="The ChatGPT account Humanizer uses through Codex." aside={<CodexLimits />}>
+        <CodexSetting />
       </Section>
 
       <Section title="History" description="Humanize runs, with all their results, kept on this computer. Open them from the history button in the toolbar.">

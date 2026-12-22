@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { Check, ChevronDown, ClipboardPaste, History, Info, Loader2, Minus, Pin, Power, ScanSearch, Settings, TriangleAlert, WandSparkles, X } from 'lucide-react';
+import { Check, ChevronDown, ClipboardPaste, History, Info, ListChecks, Loader2, LogIn, Minus, Pin, Power, ScanSearch, Settings, TriangleAlert, WandSparkles, X } from 'lucide-react';
+import { useCodexSignedIn } from './codex-setting';
 import { GhostIcon, OpacityRange } from './controls';
 import { HistoryView, saveRun, type SavedRun } from './history';
-import { CONFIRM_NEVER_TRAY, SettingsView, TRAY_MODE_CHANGED } from './settings-view';
+import { CONFIRM_NEVER_TRAY, SettingsView, TRAY_MODE_CHANGED, type SettingsTarget } from './settings-view';
 import { bestOf, ResultModal } from './result-modal';
 import { DetectPanel, type Detection } from './detect-panel';
+import { InstructionsPanel, type InstructionChecking } from './instructions-panel';
+import { USE_INSTRUCTIONS } from './features';
 import type { ApiState } from '../desktop';
 import { commonText } from '../common-text';
 import { ThemePicker, useDismiss } from './theme';
@@ -20,6 +23,8 @@ type Page = 'main' | 'history' | 'settings';
  */
 export function App() {
   const [page, setPage] = useState<Page>('main');
+  // The Settings section to open to (from an "Open Settings" elsewhere); null: the top.
+  const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
   const settingsOpen = page === 'settings';
   const historyOpen = page === 'history';
   // A run picked in History, for the main page to show.
@@ -59,7 +64,10 @@ export function App() {
             aria-pressed={settingsOpen}
             aria-label="Settings"
             title="Settings"
-            onClick={() => setPage(settingsOpen ? 'main' : 'settings')}
+            onClick={() => {
+              setSettingsTarget(null);
+              setPage(settingsOpen ? 'main' : 'settings');
+            }}
             className="inline-flex size-9.5 items-center justify-center rounded-full border border-border bg-card/60 text-foreground transition hover:bg-accent aria-pressed:bg-accent"
           >
             <Settings className="size-4" aria-hidden />
@@ -68,7 +76,7 @@ export function App() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {settingsOpen && <SettingsView onBack={() => setPage('main')} />}
+        {settingsOpen && <SettingsView onBack={() => setPage('main')} target={settingsTarget} />}
         {historyOpen && (
           <HistoryView
             onBack={() => setPage('main')}
@@ -80,7 +88,15 @@ export function App() {
         )}
         {/* Kept mounted on the other pages, so a run goes on (and is followed) while they're open. */}
         <div className={cn('relative h-full', page !== 'main' && 'hidden')}>
-          <MainView active={page === 'main'} onOpenSettings={() => setPage('settings')} reopen={reopen} onReopened={() => setReopen(null)} />
+          <MainView
+            active={page === 'main'}
+            onOpenSettings={(target) => {
+              setSettingsTarget(target);
+              setPage('settings');
+            }}
+            reopen={reopen}
+            onReopened={() => setReopen(null)}
+          />
         </div>
       </div>
       {window.desktop.trayPlatform && <NeverTrayDialog />}
@@ -107,12 +123,25 @@ function useStoredText(key: string): [string, (text: string) => void] {
  * left as it was: the result is copied from the window. Closing the window only hides it: while
  * the run goes on the button reads "Humanizing (results)…" and shows it again.
  * Once it has ended, Continue runs more rounds on the original text, adding to the same results.
- * Instructions is shown but disabled for now.
+ * Instructions can be typed in only while Codex (ChatGPT) is signed in (Settings → Codex).
  */
-function MainView({ active, onOpenSettings, reopen, onReopened }: { active: boolean; onOpenSettings: () => void; reopen: SavedRun | null; onReopened: () => void }) {
+function MainView({
+  active,
+  onOpenSettings,
+  reopen,
+  onReopened,
+}: {
+  active: boolean;
+  /** Opens Settings, scrolled to that section. */
+  onOpenSettings: (target: SettingsTarget) => void;
+  reopen: SavedRun | null;
+  onReopened: () => void;
+}) {
   // Kept under its old key, so text typed before the rename stays.
   const [instructions, setInstructions] = useStoredText('hz-text-technical');
   const [content, setContent] = useStoredText('hz-text-content');
+  // Only the Instructions use it: not asked while they're off (features.ts).
+  const codexSignedIn = useCodexSignedIn(active && USE_INSTRUCTIONS) && USE_INSTRUCTIONS;
   const [error, setError] = useState<string | null>(null);
   // The latest run, live or ended; null: none to show.
   const [run, setRun] = useState<SavedRun | null>(null);
@@ -124,6 +153,9 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
   // Detect AI: the Content text checked as it is; null: its window is closed.
   const [detection, setDetection] = useState<Detection | null>(null);
   const detectRun = useRef(0);
+  // Check Instructions: the Content text checked by Codex against the Instructions; null: closed.
+  const [checking, setChecking] = useState<InstructionChecking | null>(null);
+  const checkRun = useRef(0);
 
   const update = (change: (run: SavedRun) => SavedRun) => {
     if (!live.current) return;
@@ -137,7 +169,15 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
       window.desktop.onHumanizeAttempt((attempt, maxAttempts) =>
         update((r) => {
           // A continued run counts on from the results before it (the original stays 0).
-          const numbered = attempt.original ? attempt : { ...attempt, attempt: attempt.attempt + r.offset };
+          const shift = (n?: number) => (n === undefined ? n : n + r.offset);
+          const numbered = attempt.original
+            ? attempt
+            : {
+                ...attempt,
+                attempt: attempt.attempt + r.offset,
+                // Codex's correction points at its result (and back): numbered the same way.
+                ...(attempt.meaning && { meaning: { ...attempt.meaning, correctedIn: shift(attempt.meaning.correctedIn), correctedFrom: shift(attempt.meaning.correctedFrom) } }),
+              };
           return { ...r, attempts: [...r.attempts.filter((a) => a.attempt !== numbered.attempt), numbered], maxAttempts: maxAttempts ? r.offset + maxAttempts : r.maxAttempts };
         }),
       ),
@@ -217,17 +257,59 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
     setDetection(null);
   }
 
+  /** Check Instructions: Codex says, rule by rule, whether the Content text follows the Instructions. */
+  async function checkInstructions() {
+    const text = commonText(content).trim();
+    const rules = instructions.trim();
+    if (!text || !rules) return;
+    const id = ++checkRun.current;
+    setChecking({ instructions: rules, text, status: 'running' });
+    try {
+      const result = await window.desktop.codexCheck(rules, text);
+      if (id === checkRun.current) setChecking({ instructions: rules, text, status: 'done', result });
+    } catch (err) {
+      if (id === checkRun.current) setChecking({ instructions: rules, text, status: 'done', error: (err as Error).message });
+    }
+  }
+
+  function closeCheck() {
+    // Closing while it runs stops it.
+    checkRun.current++;
+    window.desktop.codexCheckStop();
+    setChecking(null);
+  }
+
   function stop() {
     update((r) => ({ ...r, status: 'stopping' }));
     window.desktop.humanizeStop();
   }
 
   return (
-    <main className="mx-auto flex h-full w-full max-w-xl flex-col gap-3 p-4">
-      <TextPanel id="instructions" label="Instructions" placeholder="Rules for the result, e.g. keep it formal, under 200 words…" text={instructions} onChange={setInstructions} disabled />
+    <main className="flex h-full w-full flex-col gap-3 p-4">
+      {USE_INSTRUCTIONS && (
+        <TextPanel
+          id="instructions"
+          label="Instructions"
+          placeholder="Rules for the result, e.g. keep it formal, under 200 words…"
+          text={instructions}
+          onChange={setInstructions}
+          disabled={!codexSignedIn}
+          disabledBadge="Sign in to Codex to use"
+          disabledHint={
+            <>
+              <p className="text-sm font-semibold">Sign in to Codex to use Instructions</p>
+              <p className="mt-1 text-xs text-muted-foreground">Instructions are applied with ChatGPT through Codex. Sign in with this PC's Codex or another ChatGPT account.</p>
+              <button type="button" onClick={() => onOpenSettings('codex')} className={cn(primaryButton, 'mt-3')}>
+                <LogIn className="size-3.5" aria-hidden />
+                Sign in to Codex
+              </button>
+            </>
+          }
+        />
+      )}
       {/* On the seam between the two panels, as CamBridger's Start: it overlaps both, its ring
           (in the page's color) cutting it out of their edges. */}
-      <div className="relative z-10 -my-4 flex items-center justify-center gap-2">
+      <div className={cn('relative z-10 flex items-center justify-center gap-2', USE_INSTRUCTIONS ? '-my-4' : '-mb-4')}>
         <button
           type="button"
           onClick={() => void detect()}
@@ -238,7 +320,34 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
           <ScanSearch className="size-3.5" aria-hidden />
           Detect AI
         </button>
-        <HumanizeButton busy={busy} count={run?.attempts.filter((a) => !a.original).length ?? 0} canRun={!!content.trim()} onRun={() => void humanize()} onShow={() => setShown(true)} onOpenSettings={onOpenSettings} />
+        {codexSignedIn && (
+          <button
+            type="button"
+            onClick={() => void checkInstructions()}
+            disabled={busy || !content.trim() || !instructions.trim()}
+            title={
+              busy
+                ? 'Wait for Humanize to end'
+                : !instructions.trim()
+                  ? 'Write some Instructions first'
+                  : !content.trim()
+                    ? 'Type some Content first'
+                    : 'Ask Codex whether the Content follows each of the Instructions'
+            }
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-primary/60 bg-background px-3.5 text-sm font-medium text-foreground shadow-sm ring-4 ring-background transition hover:bg-primary/10 disabled:cursor-not-allowed disabled:[&>*]:opacity-60 disabled:text-muted-foreground disabled:hover:bg-background"
+          >
+            <ListChecks className="size-3.5" aria-hidden />
+            Check Instructions
+          </button>
+        )}
+        <HumanizeButton
+          busy={busy}
+          count={run?.attempts.filter((a) => !a.original).length ?? 0}
+          canRun={!!content.trim()}
+          onRun={() => void humanize()}
+          onShow={() => setShown(true)}
+          onOpenSettings={() => onOpenSettings('api')}
+        />
       </div>
       <TextPanel
         id="content"
@@ -252,7 +361,7 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
             <p className="mb-2 flex items-start justify-between gap-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">
               <span className="min-w-0">{error}</span>
               {/Settings/.test(error) && (
-                <button type="button" onClick={onOpenSettings} className="shrink-0 font-semibold underline underline-offset-2">
+                <button type="button" onClick={() => onOpenSettings('api')} className="shrink-0 font-semibold underline underline-offset-2">
                   Open Settings
                 </button>
               )}
@@ -261,6 +370,7 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
         }
       />
       <DetectPanel detection={active ? detection : null} onAgain={() => void detect()} onClose={closeDetect} />
+      {USE_INSTRUCTIONS && <InstructionsPanel checking={active ? checking : null} onAgain={() => void checkInstructions()} onClose={closeCheck} />}
       <ResultModal
         // Not over another page: it waits until the main page is back.
         run={shown && active ? run : null}
@@ -379,6 +489,8 @@ function TextPanel({
   notice,
   readOnly,
   disabled,
+  disabledBadge = 'Not in use yet',
+  disabledHint,
   placeholder,
 }: {
   id: string;
@@ -389,18 +501,22 @@ function TextPanel({
   readOnly?: boolean;
   /** Shown but not in use: dimmed, can't be typed in. */
   disabled?: boolean;
+  /** The tag by the label while disabled. */
+  disabledBadge?: string;
+  /** While disabled: a card over the text area, on a veil (why, and how to turn it on). */
+  disabledHint?: React.ReactNode;
   /** Default: the label, then "…". */
   placeholder?: string;
 }) {
   return (
     <section
       aria-disabled={disabled}
-      className={cn('flex min-h-0 flex-1 flex-col rounded-xl bg-card p-3 text-card-foreground ring-1 ring-foreground/10 focus-within:ring-primary/50', disabled && 'opacity-60')}
+      className="relative flex min-h-0 flex-1 flex-col rounded-xl bg-card p-3 text-card-foreground ring-1 ring-foreground/10 focus-within:ring-primary/50"
     >
-      <div className="flex items-center gap-2 px-1 pb-2">
+      <div className={cn('flex items-center gap-2 px-1 pb-2', disabled && 'opacity-60')}>
         <label htmlFor={`text-${id}`} className="flex items-center gap-2 text-sm font-semibold">
           {label}
-          {disabled && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Not in use yet</span>}
+          {disabled && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{disabledBadge}</span>}
         </label>
         <div className="-my-1 ml-auto flex items-center gap-0.5">
           {/* Paste: the clipboard's text in place of what's there. */}
@@ -426,8 +542,16 @@ function TextPanel({
         disabled={disabled}
         placeholder={placeholder ?? `${label}…`}
         spellCheck={false}
-        className="min-h-24 flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus:border-primary disabled:cursor-not-allowed"
+        className="min-h-24 flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus:border-primary disabled:cursor-not-allowed disabled:opacity-60"
       />
+      {/* Over the text area, on a dimmed, blurred veil: why it's off, and how to turn it on. */}
+      {disabled && disabledHint && (
+        <div className="absolute inset-x-3 top-11 bottom-3 grid place-items-center overflow-y-auto rounded-lg bg-background/70 p-3 backdrop-blur-[2px]">
+          <div role="note" className="max-w-xs rounded-xl bg-popover p-4 text-center text-popover-foreground shadow-xl ring-1 ring-foreground/10">
+            {disabledHint}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

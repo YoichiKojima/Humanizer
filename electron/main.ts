@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron';
 import path from 'node:path';
 import { appIcon } from './app-icon';
+import { codexCheck, codexCheckStop, codexLimits, codexLogin, codexLoginCancel, codexLogout, codexOpenLoginUrl, codexSetSource, codexState } from './codex';
 import { hotkeyList, registerHotkeys } from './hotkeys';
 import { watchInvisible, windowFor } from './invisible-prompt';
 import { apiImport, apiRemove, apiSelect, apiState, detect, detectStop, humanize, humanizeStop } from './humanize';
@@ -37,8 +38,8 @@ function createWindow(): void {
     // The title bar's pin, ghost and opacity, as they were left.
     alwaysOnTop: savedPinned(),
     opacity: realOpacity(savedOpacity()),
-    minWidth: 350,
-    maxWidth: 580,
+    minWidth: 550,
+    maxWidth: 750,
     minHeight: 600,
     maximizable: false,
     fullscreenable: false,
@@ -147,6 +148,20 @@ ipcMain.handle('humanize:run', (event, text: unknown, options: unknown) => {
 ipcMain.on('humanize:stop', () => humanizeStop());
 ipcMain.handle('detect:run', answer(detect));
 ipcMain.on('detect:stop', () => detectStop());
+
+// Settings → Codex (codex.ts): is the Codex CLI signed in, and `codex login` if not.
+ipcMain.handle('codex:state', () => codexState());
+ipcMain.handle('codex:limits', answer(codexLimits));
+ipcMain.handle('codex:source', (_event, source: unknown) => codexSetSource(source));
+ipcMain.handle('codex:logout', answer(codexLogout));
+ipcMain.handle('codex:check', answer(codexCheck));
+ipcMain.on('codex:check-stop', () => codexCheckStop());
+ipcMain.handle('codex:login', (event) => {
+  const send = (channel: string, ...args: unknown[]) => !event.sender.isDestroyed() && event.sender.send(channel, ...args);
+  return answer(() => codexLogin((url) => send('codex:login-url', url)))(event);
+});
+ipcMain.on('codex:login-cancel', () => codexLoginCancel());
+ipcMain.on('codex:open-login-url', () => codexOpenLoginUrl());
 
 void app.whenReady().then(() => {
   if (!firstCopy) return;

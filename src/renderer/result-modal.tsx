@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { diffWords } from 'diff';
 import { Check, ChevronDown, CircleAlert, CircleCheck, CircleMinus, CircleStop, CircleX, Copy, FileText, Loader2, Play, Square, X } from 'lucide-react';
-import type { ApiState, DetectorCheck, HumanizeAttempt } from '../desktop';
+import type { ApiState, DetectorCheck, HumanizeAttempt, MeaningCheck } from '../desktop';
 import { useDismiss } from './theme';
 import { cn, secondaryButton } from './utils';
 
@@ -31,11 +31,13 @@ export type HumanizeRun = {
 };
 
 /**
- * The best result, the original (checked as it is) included: one that passed every detector over
- * one that didn't, then the lowest worst score (the earlier on a tie, so the original over a result).
+ * The best result, the original (checked as it is) included: one that passed (every detector, and
+ * the meaning kept) over one that didn't, then one whose meaning wasn't found changed, then the
+ * lowest worst score (the earlier on a tie, so the original over a result).
  */
 export function bestOf(attempts: HumanizeAttempt[]): HumanizeAttempt | undefined {
-  const better = (a: HumanizeAttempt, b: HumanizeAttempt) => (a.passed !== b.passed ? a.passed : a.worst < b.worst);
+  const changed = (a: HumanizeAttempt) => a.meaning?.same === false;
+  const better = (a: HumanizeAttempt, b: HumanizeAttempt) => (a.passed !== b.passed ? a.passed : changed(a) !== changed(b) ? !changed(a) : a.worst < b.worst);
   return attempts.filter((a) => a.text).reduce<HumanizeAttempt | undefined>((best, a) => (!best || better(a, best) ? a : best), undefined);
 }
 
@@ -126,7 +128,7 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
         tabIndex={-1}
         role="dialog"
         aria-labelledby="result-title"
-        className="mx-auto flex h-full max-w-xl flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 outline-none"
+        className="flex h-full w-full flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 outline-none"
       >
         <header className="flex items-start gap-3 border-b border-border p-4">
           <div className="min-w-0 flex-1">
@@ -221,7 +223,7 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
                 {chosen.checks.length > 0 && (
                   <section className="shrink-0">
                     <h3 className="mb-2 text-sm font-semibold">AI detection</h3>
-                    <CheckList key={chosen.attempt} checks={chosen.checks} />
+                    <CheckList key={chosen.attempt} checks={chosen.checks} meaning={chosen.meaning} />
                   </section>
                 )}
               </>
@@ -378,7 +380,7 @@ function HumanizerPicker() {
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        title="The humanizer for the next run"
+        title="The humanizer for the next result (during a run, from the next one on)"
         onClick={() => setOpen((on) => !on)}
         className="inline-flex h-7 max-w-40 min-w-0 items-center gap-1 rounded-full border border-border px-3 text-xs font-semibold text-foreground transition hover:bg-muted"
       >
@@ -415,9 +417,8 @@ function HumanizerPicker() {
 
 /** Under the title: how the run stands. */
 function Status({ run, count, chosen }: { run: HumanizeRun; count: number; chosen?: HumanizeAttempt }) {
-  const of = run.maxAttempts ? ` of up to ${run.maxAttempts}` : '';
   if (run.status === 'running' || run.status === 'stopping') {
-    return <p className="mt-0.5 text-xs text-muted-foreground">{count ? `${count} result${count === 1 ? '' : 's'}${of} so far` : 'Working on the first result…'}</p>;
+    return <p className="mt-0.5 text-xs text-muted-foreground">{count ? `${count} result${count === 1 ? '' : 's'} so far` : 'Working on the first result…'}</p>;
   }
   if (chosen?.passed && chosen.original) {
     return (
@@ -432,7 +433,7 @@ function Status({ run, count, chosen }: { run: HumanizeRun; count: number; chose
       <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
         <CircleCheck className="size-3.5 shrink-0" aria-hidden />
         Passed every detector on result {chosen.attempt}
-        {of}.
+        {chosen.meaning?.same ? ', with the same meaning as the original.' : '.'}
       </p>
     );
   }
@@ -568,7 +569,7 @@ function Attempts({ original, attempts, chosen }: { original: string; attempts: 
           </div>
           {attempt.error && <p className="mt-2 text-xs break-words text-destructive">{attempt.error}</p>}
           {attempt.checks.length > 0 && (
-            <CheckList checks={attempt.checks} className="mt-2" />
+            <CheckList checks={attempt.checks} meaning={attempt.meaning} className="mt-2" />
           )}
           {attempt.text && (
             <details className="group mt-2">
@@ -594,15 +595,89 @@ function Attempts({ original, attempts, chosen }: { original: string; attempts: 
   );
 }
 
-/** The detectors' verdicts. Clicking one opens its whole answer under it, and closes any other. */
-export function CheckList({ checks, className }: { checks: DetectorCheck[]; className?: string }) {
+/**
+ * The detectors' verdicts, then (meaning) Codex's on the meaning. Clicking one opens its whole
+ * answer under it, and closes any other.
+ */
+export function CheckList({ checks, meaning, className }: { checks: DetectorCheck[]; meaning?: MeaningCheck; className?: string }) {
   const [openName, setOpenName] = useState<string | null>(null);
+  const toggle = (key: string) => setOpenName((name) => (name === key ? null : key));
   return (
     <ul className={cn('divide-y divide-border rounded-md bg-muted/40 px-2.5', className)}>
       {checks.map((check) => (
-        <CheckRow key={check.name} check={check} open={openName === check.name} onToggle={() => setOpenName((name) => (name === check.name ? null : check.name))} />
+        <CheckRow key={check.name} check={check} open={openName === check.name} onToggle={() => toggle(check.name)} />
       ))}
+      {meaning && <MeaningRow meaning={meaning} open={openName === MEANING} onToggle={() => toggle(MEANING)} />}
     </ul>
+  );
+}
+
+/** The meaning row's key among the open rows (no detector is named so). */
+const MEANING = '\u0000meaning';
+
+/** Codex's verdict: same meaning as the original, changed (each change under it), or not checked. */
+function MeaningRow({ meaning, open, onToggle }: { meaning: MeaningCheck; open: boolean; onToggle: () => void }) {
+  const changes = meaning.changes.length;
+  return (
+    <li className="py-1.5 text-xs">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        disabled={meaning.pending}
+        title={meaning.pending ? undefined : open ? 'Hide the details' : 'Show the details'}
+        className="-mx-1 flex w-[calc(100%+0.5rem)] items-center gap-2 rounded px-1 text-left enabled:hover:bg-muted"
+      >
+        {meaning.pending ? (
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" aria-label="Checking" />
+        ) : meaning.same === null ? (
+          <CircleMinus className="size-3.5 shrink-0 text-muted-foreground" aria-label="Skipped" />
+        ) : meaning.same ? (
+          <CircleCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-label="Passed" />
+        ) : (
+          <CircleX className="size-3.5 shrink-0 text-red-600 dark:text-red-400" aria-label="Failed" />
+        )}
+        <span className="font-medium">Meaning</span>
+        <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">Codex</span>
+        <span className="ml-auto text-right">
+          {meaning.pending ? (
+            <span className="text-muted-foreground">Comparing with the original…</span>
+          ) : meaning.same === null ? (
+            <span className="text-muted-foreground">Skipped: {meaning.error?.slice(0, 60)}</span>
+          ) : meaning.correctedFrom !== undefined ? (
+            <span className="font-semibold">Corrected from result {meaning.correctedFrom}</span>
+          ) : meaning.same ? (
+            <span className="font-semibold">Same as the original</span>
+          ) : meaning.correctedIn !== undefined ? (
+            <span className="font-semibold text-red-600 dark:text-red-400">Changed · corrected in result {meaning.correctedIn}</span>
+          ) : (
+            <span className="font-semibold text-red-600 dark:text-red-400">
+              Changed in {changes || 1} place{changes === 1 || !changes ? '' : 's'}
+            </span>
+          )}
+        </span>
+        {!meaning.pending && <ChevronDown className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} aria-hidden />}
+      </button>
+      {open && !meaning.pending && (
+        <div className="mt-1.5 flex max-h-[160px] flex-col gap-1.5 overflow-auto rounded-md border border-border bg-background/60 p-2 select-text">
+          {meaning.error && <p className="text-destructive">{meaning.error}</p>}
+          {meaning.summary && <p className="text-muted-foreground">{meaning.summary}</p>}
+          {meaning.changes.map((change, index) => (
+            <div key={index} className="rounded border border-border p-1.5">
+              <p>
+                <span className="text-muted-foreground">Original: </span>
+                {change.original}
+              </p>
+              <p>
+                <span className="text-muted-foreground">Result: </span>
+                <span className="text-red-600 dark:text-red-400">{change.rewrite}</span>
+              </p>
+              <p className="mt-0.5 text-muted-foreground">{change.problem}</p>
+            </div>
+          ))}
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -653,6 +728,8 @@ function CheckRow({ check, open, onToggle }: { check: DetectorCheck; open: boole
 
 function verdictBadge(attempt: HumanizeAttempt) {
   if (attempt.error) return <Badge tone="bad">Failed</Badge>;
+  if (attempt.meaning?.pending) return <Badge tone="warn">Checking meaning…</Badge>;
+  if (attempt.meaning?.same === false) return <Badge tone="bad">Meaning changed</Badge>;
   if (attempt.passed) return <Badge tone="good">Passed</Badge>;
   return <Badge tone="warn">Not passed · {round(attempt.worst)}% AI</Badge>;
 }

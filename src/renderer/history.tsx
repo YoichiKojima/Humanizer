@@ -100,7 +100,7 @@ export function HistoryView({ onBack, onOpen }: { onBack: () => void; onOpen: (r
   const list = useHistory();
   const [settings] = useHistorySettings();
   return (
-    <main className="mx-auto flex w-full max-w-xl flex-col gap-4 p-4">
+    <main className="flex w-full flex-col gap-4 p-4">
       <header>
         <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground">
           <ArrowLeft className="size-4" aria-hidden />

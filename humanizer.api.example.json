@@ -1,5 +1,11 @@
 {
   "maxAttempts": 10,
+  "original_text_detectors": [
+    "GPTinf",
+    "ZeroGPT",
+    "UndetectableAI",
+    "HumanizeAI Pro"
+  ],
   "humanizers": [
     {
       "name": "HumanizeAI Pro",

@@ -32,7 +32,7 @@ export function DetectPanel({ detection, onAgain, onClose }: { detection: Detect
         tabIndex={-1}
         role="dialog"
         aria-labelledby="detect-title"
-        className="mx-auto flex h-full max-w-xl flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 outline-none"
+        className="flex h-full w-full flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 outline-none"
       >
         <header className="flex items-start gap-3 border-b border-border p-4">
           <div className="min-w-0 flex-1">
