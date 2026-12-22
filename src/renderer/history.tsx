@@ -154,7 +154,7 @@ export function HistoryView({ onBack, onOpen }: { onBack: () => void; onOpen: (r
 
 function Entry({ run, onOpen, onDelete }: { run: SavedRun; onOpen: () => void; onDelete: () => void }) {
   const best = bestOf(run.attempts);
-  const count = run.attempts.length;
+  const count = run.attempts.filter((a) => !a.original).length;
   return (
     <li className="group relative">
       <button type="button" onClick={onOpen} className="flex w-full items-center gap-3 rounded-xl bg-card p-3 text-left ring-1 ring-foreground/10 transition hover:ring-primary/50">

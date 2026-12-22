@@ -250,6 +250,8 @@ export function humanizeStop(): void {
 /**
  * The Humanize button: humanizes `text` with the chosen humanizer, then checks it with every
  * detector, until all pass or maxAttempts is reached; every try starts from `text` itself.
+ * With detectOriginal, `text` itself is checked first (attempt 0): if it passes every detector, it
+ * isn't humanized at all; either way it competes with the results for the best.
  * Answers with the first that passed, else the lowest-scoring, and a report of every try.
  * `onProgress` hears what it's doing; `onAttempt`, each result as it's checked.
  * Stopped (humanizeStop), it rejects with "Stopped." (the results so far came through onAttempt).
@@ -257,6 +259,7 @@ export function humanizeStop(): void {
 export async function humanize(
   text: unknown,
   listeners: { onProgress?: (message: string) => void; onAttempt?: (attempt: HumanizeAttempt, maxAttempts: number) => void } = {},
+  options: { detectOriginal?: boolean } = {},
 ): Promise<HumanizeResult> {
   if (typeof text !== 'string' || !text.trim()) throw new Error('Type some Content first.');
   const saved = readSaved();
@@ -273,7 +276,19 @@ export async function humanize(
   const input = clean(text);
   const attempts: HumanizeAttempt[] = [];
   try {
-    for (let n = 1; n <= maxAttempts; n++) {
+    if (options.detectOriginal && detectors.length) {
+      listeners.onProgress?.(`Checking the original with ${detectors.length} AI detectors…`);
+      const checks = await Promise.all(detectors.map((d) => check(d, input, signal)));
+      if (!signal.aborted) {
+        const original: HumanizeAttempt = { attempt: 0, original: true, text: input, checks, passed: passedAll(checks), worst: worstOf(checks) };
+        attempts.push(original);
+        listeners.onAttempt?.(original, maxAttempts);
+        if (original.passed) listeners.onProgress?.('The original already passes every detector: not humanized.');
+      }
+    }
+    // The original passing: nothing to humanize.
+    const originalPassed = attempts[0]?.passed === true;
+    for (let n = 1; !originalPassed && n <= maxAttempts; n++) {
       if (signal.aborted) break;
       const step = (message: string) => listeners.onProgress?.(`Attempt ${n}/${maxAttempts}: ${message}`);
       step(`humanizing with ${humanizer.name}…`);
@@ -284,7 +299,7 @@ export async function humanize(
         if (signal.aborted) break;
         // The first one failing is the run failing; later, the best so far is still an answer.
         const message = `${humanizer.name}: ${(error as Error).message ?? error}`;
-        if (attempts.length === 0) throw new Error(message);
+        if (attempts.every((a) => a.original)) throw new Error(message);
         const failed: HumanizeAttempt = { attempt: n, humanizer: humanizer.name, text: '', checks: [], passed: false, worst: 100, error: message };
         attempts.push(failed);
         listeners.onAttempt?.(failed, maxAttempts);
@@ -320,7 +335,7 @@ export function detectStop(): void {
 }
 
 /**
- * The menu's Detect: checks `text` as it is with every detector in the API JSON (no humanizing).
+ * Detect AI: checks `text` as it is with every detector in the API JSON (no humanizing).
  * Stopped (detectStop), it rejects with "Stopped.".
  */
 export async function detect(text: unknown): Promise<DetectResult> {

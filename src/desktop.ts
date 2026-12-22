@@ -34,11 +34,14 @@ export type DesktopBridge = {
   apiRemove: () => Promise<ApiState>;
   /** Which humanizer Humanize uses, by name. */
   apiSelect: (humanizer: string) => Promise<ApiState>;
-  /** The best text for `text`, with a report of every try. */
-  humanize: (text: string) => Promise<HumanizeResult>;
+  /**
+   * The best text for `text`, with a report of every try. detectOriginal: check `text` itself first
+   * (sent as attempt 0, marked original); if it already passes every detector it isn't humanized.
+   */
+  humanize: (text: string, options?: { detectOriginal?: boolean }) => Promise<HumanizeResult>;
   /** Stops the run in progress: humanize() then rejects with "Stopped.". */
   humanizeStop: () => void;
-  /** The menu's Detect: every detector's verdict on `text` as it is (no humanizing). */
+  /** Detect AI: every detector's verdict on `text` as it is (no humanizing). */
   detect: (text: string) => Promise<DetectResult>;
   /** Stops the detection in progress: detect() then rejects with "Stopped.". */
   detectStop: () => void;
@@ -73,7 +76,10 @@ export type DetectorCheck = {
   response?: string;
 };
 export type HumanizeAttempt = {
+  /** 1, 2, …; the original text, checked as it is: 0. */
   attempt: number;
+  /** The original text, checked before humanizing (not a humanizer's result). */
+  original?: boolean;
   /** The humanizer that made it (its name in the API JSON). */
   humanizer?: string;
   text: string;

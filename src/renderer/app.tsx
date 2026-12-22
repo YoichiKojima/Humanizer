@@ -101,16 +101,17 @@ function useStoredText(key: string): [string, (text: string) => void] {
 }
 
 /**
- * The dashboard: Technical and Content, with Humanize on the seam between them. Humanize opens
+ * The dashboard: Instructions (rules for the response) and Content, with Humanize on the seam between them. Humanize opens
  * the result window at once and sends the Content text to the tool set up in Settings → Humanize
  * API; the window follows the run live (results as they come, the best so far, Stop). Content is
  * left as it was: the result is copied from the window. Closing the window only hides it: while
  * the run goes on the button reads "Humanizing (results)…" and shows it again.
  * Once it has ended, Continue runs more rounds on the original text, adding to the same results.
- * Technical is shown but disabled for now.
+ * Instructions is shown but disabled for now.
  */
 function MainView({ active, onOpenSettings, reopen, onReopened }: { active: boolean; onOpenSettings: () => void; reopen: SavedRun | null; onReopened: () => void }) {
-  const [technical, setTechnical] = useStoredText('hz-text-technical');
+  // Kept under its old key, so text typed before the rename stays.
+  const [instructions, setInstructions] = useStoredText('hz-text-technical');
   const [content, setContent] = useStoredText('hz-text-content');
   const [error, setError] = useState<string | null>(null);
   // The latest run, live or ended; null: none to show.
@@ -120,7 +121,7 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
   // The live run, for the IPC listeners.
   const live = useRef<SavedRun | null>(null);
   const busy = run?.status === 'running' || run?.status === 'stopping';
-  // The menu's Detect: the Content text checked as it is; null: its window is closed.
+  // Detect AI: the Content text checked as it is; null: its window is closed.
   const [detection, setDetection] = useState<Detection | null>(null);
   const detectRun = useRef(0);
 
@@ -135,8 +136,8 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
     () =>
       window.desktop.onHumanizeAttempt((attempt, maxAttempts) =>
         update((r) => {
-          // A continued run counts on from the results before it.
-          const numbered = { ...attempt, attempt: attempt.attempt + r.offset };
+          // A continued run counts on from the results before it (the original stays 0).
+          const numbered = attempt.original ? attempt : { ...attempt, attempt: attempt.attempt + r.offset };
           return { ...r, attempts: [...r.attempts.filter((a) => a.attempt !== numbered.attempt), numbered], maxAttempts: maxAttempts ? r.offset + maxAttempts : r.maxAttempts };
         }),
       ),
@@ -165,12 +166,13 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
     setRun(live.current);
     setShown(true);
     try {
-      const value = await window.desktop.humanize(input);
+      // The original is checked first (once per run): if it already passes, it isn't humanized.
+      const value = await window.desktop.humanize(input, { detectOriginal: !before.some((a) => a.original) });
       const report = value.report;
       update((r) => ({
         ...r,
         status: 'done',
-        attempts: report ? [...before, ...report.attempts.map((a) => ({ ...a, attempt: a.attempt + offset }))] : r.attempts,
+        attempts: report ? [...before, ...report.attempts.map((a) => (a.original ? a : { ...a, attempt: a.attempt + offset }))] : r.attempts,
         maxAttempts: report ? offset + report.maxAttempts : r.maxAttempts,
       }));
       if (live.current) saveRun(live.current);
@@ -222,15 +224,26 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
 
   return (
     <main className="mx-auto flex h-full w-full max-w-xl flex-col gap-3 p-4">
-      <TextPanel id="technical" label="Technical" text={technical} onChange={setTechnical} disabled />
+      <TextPanel id="instructions" label="Instructions" placeholder="Rules for the result, e.g. keep it formal, under 200 words…" text={instructions} onChange={setInstructions} disabled />
       {/* On the seam between the two panels, as CamBridger's Start: it overlaps both, its ring
           (in the page's color) cutting it out of their edges. */}
-      <div className="relative z-10 -my-4 flex justify-center">
-        <HumanizeButton busy={busy} count={run?.attempts.length ?? 0} canRun={!!content.trim()} onRun={() => void humanize()} onDetect={() => void detect()} onShow={() => setShown(true)} onOpenSettings={onOpenSettings} />
+      <div className="relative z-10 -my-4 flex items-center justify-center gap-2">
+        <button
+          type="button"
+          onClick={() => void detect()}
+          disabled={busy || !content.trim()}
+          title={busy ? 'Wait for Humanize to end' : content.trim() ? 'Check the Content text with every AI detector, without humanizing' : 'Type some Content first'}
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-primary/60 bg-background px-3.5 text-sm font-medium text-foreground shadow-sm ring-4 ring-background transition hover:bg-primary/10 disabled:cursor-not-allowed disabled:[&>*]:opacity-60 disabled:text-muted-foreground disabled:hover:bg-background"
+        >
+          <ScanSearch className="size-3.5" aria-hidden />
+          Detect AI
+        </button>
+        <HumanizeButton busy={busy} count={run?.attempts.filter((a) => !a.original).length ?? 0} canRun={!!content.trim()} onRun={() => void humanize()} onShow={() => setShown(true)} onOpenSettings={onOpenSettings} />
       </div>
       <TextPanel
         id="content"
         label="Content"
+        placeholder="Paste or type the text to humanize…"
         text={content}
         onChange={setContent}
         readOnly={busy}
@@ -268,7 +281,7 @@ function MainView({ active, onOpenSettings, reopen, onReopened }: { active: bool
  * with it at once, and makes it the one Humanize uses (the same choice as in Settings). While a run goes on it reads "Humanizing (n)…"
  * and shows the results.
  */
-function HumanizeButton({ busy, count, canRun, onRun, onDetect, onShow, onOpenSettings }: { busy: boolean; count: number; canRun: boolean; onRun: () => void; onDetect: () => void; onShow: () => void; onOpenSettings: () => void }) {
+function HumanizeButton({ busy, count, canRun, onRun, onShow, onOpenSettings }: { busy: boolean; count: number; canRun: boolean; onRun: () => void; onShow: () => void; onOpenSettings: () => void }) {
   const [open, setOpen] = useState(false);
   const [api, setApi] = useState<ApiState | null>(null);
   const ref = useDismiss(open, () => setOpen(false));
@@ -277,6 +290,9 @@ function HumanizeButton({ busy, count, canRun, onRun, onDetect, onShow, onOpenSe
     void window.desktop.apiState().then(setApi);
   }, [open]);
   const disabled = 'disabled:cursor-not-allowed disabled:opacity-100 disabled:[&>*]:opacity-60';
+  // No Content: the whole pill greys out (solid, so the panels' edges don't show through). Its menu still opens.
+  const empty = !busy && !canRun;
+  const muted = 'bg-muted text-muted-foreground hover:bg-muted';
   return (
     <div ref={ref} className="relative flex rounded-full shadow-sm ring-4 ring-background">
       <button
@@ -284,7 +300,7 @@ function HumanizeButton({ busy, count, canRun, onRun, onDetect, onShow, onOpenSe
         onClick={() => (busy ? onShow() : onRun())}
         disabled={!busy && !canRun}
         title={busy ? 'Show the results' : canRun ? `Humanize the Content text${api?.humanizer ? ` with ${api.humanizer}` : ''}` : 'Type some Content first'}
-        className={cn(primaryButton, 'rounded-l-full rounded-r-none pr-3 pl-4', disabled)}
+        className={cn(primaryButton, 'rounded-l-full rounded-r-none pr-3 pl-4', disabled, empty && muted)}
       >
         {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <WandSparkles className="size-3.5" aria-hidden />}
         {busy ? `Humanizing (${count})…` : 'Humanize'}
@@ -297,7 +313,7 @@ function HumanizeButton({ busy, count, canRun, onRun, onDetect, onShow, onOpenSe
         title={api?.humanizer ? `Humanizer: ${api.humanizer}` : 'Choose the humanizer'}
         disabled={busy}
         onClick={() => setOpen((on) => !on)}
-        className={cn(primaryButton, 'rounded-l-none rounded-r-full border-l border-primary-foreground/25 pr-2.5 pl-1.5', disabled)}
+        className={cn(primaryButton, 'rounded-l-none rounded-r-full border-l border-primary-foreground/25 pr-2.5 pl-1.5', disabled, empty && cn(muted, 'border-border hover:bg-accent hover:text-foreground'))}
       >
         <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} aria-hidden />
       </button>
@@ -339,20 +355,6 @@ function HumanizeButton({ busy, count, canRun, onRun, onDetect, onShow, onOpenSe
           <div className="my-1 h-px bg-border" />
           <button
             type="button"
-            disabled={!canRun}
-            title={canRun ? 'Check the Content text with every AI detector, without humanizing' : 'Type some Content first'}
-            onClick={() => {
-              setOpen(false);
-              onDetect();
-            }}
-            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
-          >
-            <ScanSearch className="size-4" aria-hidden />
-            Detect
-          </button>
-          <div className="my-1 h-px bg-border" />
-          <button
-            type="button"
             onClick={() => {
               setOpen(false);
               onOpenSettings();
@@ -377,6 +379,7 @@ function TextPanel({
   notice,
   readOnly,
   disabled,
+  placeholder,
 }: {
   id: string;
   label: string;
@@ -386,6 +389,8 @@ function TextPanel({
   readOnly?: boolean;
   /** Shown but not in use: dimmed, can't be typed in. */
   disabled?: boolean;
+  /** Default: the label, then "…". */
+  placeholder?: string;
 }) {
   return (
     <section
@@ -397,17 +402,12 @@ function TextPanel({
           {label}
           {disabled && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Not in use yet</span>}
         </label>
-        {/* Paste: the clipboard's text in place of what's there. */}
-        <button
-          type="button"
-          aria-label={`Paste into ${label}`}
-          title={`Paste into ${label}`}
-          disabled={disabled || readOnly}
-          onClick={() => void navigator.clipboard.readText().then((clip) => clip && onChange(commonText(clip)))}
-          className="-my-1 ml-auto inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
-        >
-          <ClipboardPaste className="size-4" aria-hidden />
-        </button>
+        <div className="-my-1 ml-auto flex items-center gap-0.5">
+          {/* Paste: the clipboard's text in place of what's there. */}
+          <IconButton label={`Paste into ${label}`} disabled={disabled || readOnly} onClick={() => void navigator.clipboard.readText().then((clip) => clip && onChange(commonText(clip)))}>
+            <ClipboardPaste className="size-4" aria-hidden />
+          </IconButton>
+        </div>
       </div>
       {notice}
       <textarea
@@ -424,11 +424,27 @@ function TextPanel({
         }}
         readOnly={readOnly}
         disabled={disabled}
-        placeholder={`${label}…`}
+        placeholder={placeholder ?? `${label}…`}
         spellCheck={false}
         className="min-h-24 flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus:border-primary disabled:cursor-not-allowed"
       />
     </section>
+  );
+}
+
+/** A small icon button for a text panel's header. */
+function IconButton({ label, disabled, onClick, children }: { label: string; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+    >
+      {children}
+    </button>
   );
 }
 

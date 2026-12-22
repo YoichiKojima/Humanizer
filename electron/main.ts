@@ -135,13 +135,13 @@ ipcMain.handle('api:state', () => apiState());
 ipcMain.handle('api:import', answer(apiImport));
 ipcMain.handle('api:remove', () => apiRemove());
 ipcMain.handle('api:select', (_event, name: unknown) => apiSelect(name));
-ipcMain.handle('humanize:run', (event, text: unknown) => {
+ipcMain.handle('humanize:run', (event, text: unknown, options: unknown) => {
   const send = (channel: string, ...args: unknown[]) => !event.sender.isDestroyed() && event.sender.send(channel, ...args);
   return answer(() =>
     humanize(text, {
       onProgress: (message) => send('humanize:progress', message),
       onAttempt: (attempt, maxAttempts) => send('humanize:attempt', attempt, maxAttempts),
-    }),
+    }, { detectOriginal: (options as { detectOriginal?: unknown } | undefined)?.detectOriginal === true }),
   )(event);
 });
 ipcMain.on('humanize:stop', () => humanizeStop());

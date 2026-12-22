@@ -4,7 +4,7 @@ import type { DetectResult } from '../desktop';
 import { CheckList, ThinScroll } from './result-modal';
 import { cn, secondaryButton } from './utils';
 
-// The window of the Humanize menu's Detect: the Content text as it is, checked by every detector in
+// The window of the Content panel's Detect: the Content text as it is, checked by every detector in
 // the API JSON (no humanizing). It covers the page under the toolbar, as the result window does.
 
 export type Detection = { text: string; status: 'running' | 'done'; result?: DetectResult; error?: string };

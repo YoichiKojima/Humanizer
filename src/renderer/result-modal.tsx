@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { diffWords } from 'diff';
-import { Check, ChevronDown, CircleAlert, CircleCheck, CircleMinus, CircleStop, CircleX, Copy, Loader2, Play, Square, X } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, CircleCheck, CircleMinus, CircleStop, CircleX, Copy, FileText, Loader2, Play, Square, X } from 'lucide-react';
 import type { ApiState, DetectorCheck, HumanizeAttempt } from '../desktop';
 import { useDismiss } from './theme';
 import { cn, secondaryButton } from './utils';
@@ -8,9 +8,13 @@ import { cn, secondaryButton } from './utils';
 // The result window. It opens as soon as Humanize is clicked and follows the run live: a loading
 // animation until the first result, then the best result so far, with every result counted as it
 // comes. Stop ends the run (closing the window only hides it); once it has ended, Continue runs more rounds on the
-// original. Two tabs. Result: the best text (with Copy), typed out as it arrives, its new words highlighted in green against the text it started from (removed words aren't shown),
-// and each detector's verdict on it. All results: every result in order, each with its verdicts and
-// its text, highlighted against the original (every round humanizes the original afresh).
+// original. The original is checked first: if it already passes, it isn't humanized, and either
+// way it competes for the best. Three tabs. Result: the best text, the original included (with Copy),
+// typed out as it arrives, its new words highlighted in green against the text it started from
+// (removed words aren't shown), and each detector's verdict on it. Original: the text as it was
+// given, and the detectors' verdicts on it. All results: every result (the original first), sortable
+// by order or score, each with its verdicts and its text, highlighted against the original (every
+// round humanizes the original afresh).
 
 /** One Humanize run, as the window shows it. */
 export type HumanizeRun = {
@@ -26,7 +30,10 @@ export type HumanizeRun = {
   error?: string;
 };
 
-/** The best result: one that passed every detector over one that didn't, then the lowest worst score (the earlier on a tie). */
+/**
+ * The best result, the original (checked as it is) included: one that passed every detector over
+ * one that didn't, then the lowest worst score (the earlier on a tie, so the original over a result).
+ */
 export function bestOf(attempts: HumanizeAttempt[]): HumanizeAttempt | undefined {
   const better = (a: HumanizeAttempt, b: HumanizeAttempt) => (a.passed !== b.passed ? a.passed : a.worst < b.worst);
   return attempts.filter((a) => a.text).reduce<HumanizeAttempt | undefined>((best, a) => (!best || better(a, best) ? a : best), undefined);
@@ -59,11 +66,34 @@ function useStreamed(text: string, animate: boolean, perSecond = 1000): number {
   return shown.text === text ? shown.count : animate ? 0 : text.length;
 }
 
-type Tab = 'result' | 'all';
+type Tab = 'result' | 'original' | 'all';
+
+/** How All results is ordered: as they came, or by score (failed results always last). */
+type Sort = 'order' | 'lowest' | 'highest';
+const SORTS: { id: Sort; label: string; title: string }[] = [
+  { id: 'order', label: 'Order', title: 'In the order they came' },
+  { id: 'lowest', label: 'Lowest AI', title: 'Best first: passed, then the lowest worst score' },
+  { id: 'highest', label: 'Highest AI', title: 'Worst first: the highest worst score' },
+];
+
+function sorted(attempts: HumanizeAttempt[], sort: Sort): HumanizeAttempt[] {
+  if (sort === 'order') return attempts;
+  const failed = (a: HumanizeAttempt) => !!a.error || !a.text;
+  const dir = sort === 'lowest' ? 1 : -1;
+  return [...attempts].sort((a, b) => {
+    if (failed(a) !== failed(b)) return failed(a) ? 1 : -1;
+    if (a.passed !== b.passed) return (a.passed ? -1 : 1) * dir;
+    return (a.worst - b.worst) * dir || a.attempt - b.attempt;
+  });
+}
+
+/** "Original", or "Result n". */
+const nameOf = (attempt: HumanizeAttempt) => (attempt.original ? 'Original' : `Result ${attempt.attempt}`);
 
 export function ResultModal({ run, onStop, onContinue, onClose }: { run: HumanizeRun | null; onStop: () => void; onContinue: () => void; onClose: () => void }) {
   const panel = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<Tab>('result');
+  const [sort, setSort] = useState<Sort>('lowest');
   const opened = !!run;
   // Each opening starts on Result, focused (so Escape closes it).
   useEffect(() => {
@@ -83,6 +113,8 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
 
   const running = run?.status === 'running' || run?.status === 'stopping';
   const attempts = [...(run?.attempts ?? [])].sort((a, b) => a.attempt - b.attempt);
+  const results = attempts.filter((a) => !a.original);
+  const original = attempts.find((a) => a.original);
   const chosen = bestOf(attempts);
   const streamed = useStreamed(chosen?.text ?? '', running);
   if (!run) return null;
@@ -102,7 +134,7 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
               {running && <Loader2 className="size-4 animate-spin text-primary" aria-hidden />}
               {running ? (run.status === 'stopping' ? 'Stopping…' : 'Humanizing…') : 'Humanized'}
             </h2>
-            <Status run={run} attempts={attempts} chosen={chosen} />
+            <Status run={run} count={results.length} chosen={chosen} />
           </div>
           <button
             type="button"
@@ -114,34 +146,39 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
             <X className="size-4" aria-hidden />
           </button>
         </header>
-        <div role="tablist" className="flex items-end gap-1 border-b border-border px-3 pt-2">
-          {(
-            [
-              { id: 'result', label: 'Result' },
-              { id: 'all', label: `All results (${attempts.length})` },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              onClick={() => setTab(item.id)}
-              className={cn(
-                '-mb-px rounded-t-md border-b-2 px-3 py-1.5 text-sm font-medium transition',
-                tab === item.id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {item.label}
-            </button>
-          ))}
+        {/* Wraps in reverse: in a narrow window the buttons go up a line and the tabs stay on the border. */}
+        <div className="flex flex-wrap-reverse items-end gap-x-1 border-b border-border px-3 pt-2">
+          <div role="tablist" className="flex items-end gap-1">
+            {(
+              [
+                { id: 'result', label: 'Result' },
+                { id: 'original', label: 'Original' },
+                { id: 'all', label: `All results (${results.length})` },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                onClick={() => setTab(item.id)}
+                className={cn(
+                  '-mb-px rounded-t-md border-b-2 px-2.5 py-1.5 text-sm font-medium whitespace-nowrap transition',
+                  tab === item.id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <div className="mb-1.5 ml-auto flex min-w-0 items-center gap-2 pt-1">
           {running ? (
             <button
               type="button"
               onClick={onStop}
               disabled={run.status === 'stopping'}
               title="Stop humanizing: keep the best result so far"
-              className="mb-1.5 ml-auto inline-flex h-7 items-center gap-1.5 rounded-full border border-destructive/40 px-3 text-xs font-semibold text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-destructive/40 px-3 text-xs font-semibold whitespace-nowrap text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {run.status === 'stopping' ? <Loader2 className="size-3 animate-spin" aria-hidden /> : <Square className="size-3 fill-current" aria-hidden />}
               {run.status === 'stopping' ? 'Stopping…' : 'Stop'}
@@ -151,27 +188,28 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
               type="button"
               onClick={onContinue}
               title="Run more rounds on the original text"
-              className="mb-1.5 ml-auto inline-flex h-7 items-center gap-1.5 rounded-full border border-primary/40 px-3 text-xs font-semibold text-primary transition hover:bg-primary/10"
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-primary/40 px-3 text-xs font-semibold whitespace-nowrap text-primary transition hover:bg-primary/10"
             >
               <Play className="size-3 fill-current" aria-hidden />
               Continue
             </button>
           )}
           <HumanizerPicker />
+          </div>
         </div>
-        <div className={cn('flex min-h-0 flex-1 flex-col gap-4 p-4', tab === 'result' && chosen ? 'overflow-hidden' : 'overflow-y-auto')}>
+        <div className={cn('flex min-h-0 flex-1 flex-col gap-4 p-4', tab === 'all' || (tab === 'result' && !chosen) ? 'overflow-y-auto' : 'overflow-hidden')}>
           {tab === 'result' &&
             (chosen ? (
               <>
                 {/* Which result this is, and the humanizer that made it. */}
-                <div className="-mt-1 -mb-2 flex shrink-0 items-center gap-2">
+                <div className="-mt-1 -mb-2 flex min-w-0 shrink-0 items-center gap-2">
                   {running ? (
-                    <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">Best so far · Result {chosen.attempt}</span>
+                    <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-primary">Best so far · {nameOf(chosen)}</span>
                   ) : (
-                    <span className="text-[11px] font-medium text-muted-foreground">Result {chosen.attempt}</span>
+                    <span className="shrink-0 text-[11px] font-medium whitespace-nowrap text-muted-foreground">{nameOf(chosen)}</span>
                   )}
                   {chosen.humanizer && (
-                    <span className="ml-auto truncate rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground" title="The humanizer that made this result">
+                    <span className="ml-auto min-w-0 truncate rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground" title="The humanizer that made this result">
                       {chosen.humanizer}
                     </span>
                   )}
@@ -192,10 +230,50 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
             ) : (
               <p className="text-sm text-muted-foreground">No result.</p>
             ))}
+          {tab === 'original' && (
+            <>
+              <ThinScroll className="flex-1 rounded-lg border border-border bg-background/40">
+                <p className="text-sm leading-relaxed whitespace-pre-wrap select-text">{run.original}</p>
+              </ThinScroll>
+              <section className="shrink-0">
+                <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
+                  AI detection
+                  {original && <span className="ml-auto">{verdictBadge(original)}</span>}
+                </h3>
+                {original?.checks.length ? (
+                  <CheckList checks={original.checks} />
+                ) : running && !results.length ? (
+                  <Loading message="Checking the original…" small />
+                ) : (
+                  <p className="text-xs text-muted-foreground">Not checked: the detectors only check the original at the start of a run.</p>
+                )}
+              </section>
+            </>
+          )}
           {tab === 'all' &&
             (attempts.length ? (
               <>
-                <Attempts original={run.original} attempts={attempts} chosen={chosen?.attempt} />
+                <div className="-mt-1 flex flex-wrap items-center justify-end gap-2">
+                  <div role="radiogroup" aria-label="Sort the results" className="inline-flex rounded-full border border-border p-0.5">
+                    {SORTS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={sort === item.id}
+                        title={item.title}
+                        onClick={() => setSort(item.id)}
+                        className={cn(
+                          'rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap transition',
+                          sort === item.id ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <Attempts original={run.original} attempts={sorted(attempts, sort)} chosen={chosen?.attempt} />
                 {running && <Loading message={run.progress} small />}
               </>
             ) : running ? (
@@ -203,7 +281,7 @@ export function ResultModal({ run, onStop, onContinue, onClose }: { run: Humaniz
             ) : null)}
         </div>
         <footer className="flex justify-end gap-2 border-t border-border p-3">
-          <CopyButton text={chosen?.text ?? ''} label="Copy humanized text" disabled={!chosen} />
+          <CopyButton text={chosen?.text ?? ''} label={chosen?.original ? 'Copy text' : 'Copy humanized text'} disabled={!chosen} />
           <button type="button" onClick={onClose} className={secondaryButton}>
             {running ? 'Hide' : 'Close'}
           </button>
@@ -295,14 +373,14 @@ function HumanizerPicker() {
   }, [open]);
   if (!api?.humanizers.length) return null;
   return (
-    <div ref={ref} className="relative mb-1.5 ml-2">
+    <div ref={ref} className="relative min-w-0">
       <button
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
         title="The humanizer for the next run"
         onClick={() => setOpen((on) => !on)}
-        className="inline-flex h-7 max-w-40 items-center gap-1 rounded-full border border-border px-3 text-xs font-semibold text-foreground transition hover:bg-muted"
+        className="inline-flex h-7 max-w-40 min-w-0 items-center gap-1 rounded-full border border-border px-3 text-xs font-semibold text-foreground transition hover:bg-muted"
       >
         <span className="truncate">{api.humanizer ?? 'Choose…'}</span>
         <ChevronDown className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} aria-hidden />
@@ -336,11 +414,18 @@ function HumanizerPicker() {
 }
 
 /** Under the title: how the run stands. */
-function Status({ run, attempts, chosen }: { run: HumanizeRun; attempts: HumanizeAttempt[]; chosen?: HumanizeAttempt }) {
-  const count = attempts.length;
+function Status({ run, count, chosen }: { run: HumanizeRun; count: number; chosen?: HumanizeAttempt }) {
   const of = run.maxAttempts ? ` of up to ${run.maxAttempts}` : '';
   if (run.status === 'running' || run.status === 'stopping') {
     return <p className="mt-0.5 text-xs text-muted-foreground">{count ? `${count} result${count === 1 ? '' : 's'}${of} so far` : 'Working on the first result…'}</p>;
+  }
+  if (chosen?.passed && chosen.original) {
+    return (
+      <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+        <CircleCheck className="size-3.5 shrink-0" aria-hidden />
+        {count ? 'The original passes every detector: it is the best.' : 'The original already passes every detector: not humanized.'}
+      </p>
+    );
   }
   if (chosen?.passed) {
     return (
@@ -358,7 +443,7 @@ function Status({ run, attempts, chosen }: { run: HumanizeRun; attempts: Humaniz
       <span>
         {run.error ? `${run.error} ` : ''}
         {stopped ? `Stopped after ${count} result${count === 1 ? '' : 's'}.` : `Didn't pass every detector in ${count} result${count === 1 ? '' : 's'}.`}
-        {chosen ? ` Showing result ${chosen.attempt}, the lowest score (worst: ${round(chosen.worst)}% AI).` : ''}
+        {chosen ? ` Showing ${chosen.original ? 'the original' : `result ${chosen.attempt}`}, the lowest score (worst: ${round(chosen.worst)}% AI).` : ''}
       </span>
     </p>
   );
@@ -467,19 +552,19 @@ function OriginalPopup({ old, rect }: { old?: string; rect: DOMRect }) {
   );
 }
 
-/** Each humanize result in order: its verdict per detector, and its text (folded). */
+/** Each result (the original too) in the order given: its verdict per detector, and its text (folded). */
 function Attempts({ original, attempts, chosen }: { original: string; attempts: HumanizeAttempt[]; chosen?: number }) {
   return (
     <ol className="flex flex-col gap-3">
       {attempts.map((attempt) => (
         <li key={attempt.attempt} className={cn('rounded-lg border p-3', attempt.attempt === chosen ? 'border-primary' : 'border-border')}>
-          <div className="flex items-center gap-2">
-            <span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold tabular-nums">{attempt.attempt}</span>
-            <span className="text-sm font-semibold">Result {attempt.attempt}</span>
-            {attempt.humanizer && <span className="truncate rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{attempt.humanizer}</span>}
-            <span className="ml-auto">
-              {attempt.error ? <Badge tone="bad">Failed</Badge> : attempt.passed ? <Badge tone="good">Passed</Badge> : <Badge tone="warn">Not passed · {round(attempt.worst)}% AI</Badge>}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold tabular-nums">
+              {attempt.original ? <FileText className="size-3.5" aria-hidden /> : attempt.attempt}
             </span>
+            <span className="text-sm font-semibold whitespace-nowrap">{nameOf(attempt)}</span>
+            {attempt.humanizer && <span className="max-w-full min-w-0 truncate rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{attempt.humanizer}</span>}
+            <span className="ml-auto shrink-0">{verdictBadge(attempt)}</span>
           </div>
           {attempt.error && <p className="mt-2 text-xs break-words text-destructive">{attempt.error}</p>}
           {attempt.checks.length > 0 && (
@@ -489,8 +574,14 @@ function Attempts({ original, attempts, chosen }: { original: string; attempts: 
             <details className="group mt-2">
               <summary className="cursor-pointer text-xs font-medium text-muted-foreground select-none hover:text-foreground">Show text</summary>
               <div className="mt-2 flex flex-col gap-2 rounded-md border border-border p-2.5">
-                <p className="text-[11px] text-muted-foreground">Green: changed from the original</p>
-                <Highlighted before={original} after={attempt.text} />
+                {attempt.original ? (
+                  <p className="text-sm leading-relaxed whitespace-pre-wrap select-text">{attempt.text}</p>
+                ) : (
+                  <>
+                    <p className="text-[11px] text-muted-foreground">Green: changed from the original</p>
+                    <Highlighted before={original} after={attempt.text} />
+                  </>
+                )}
                 <div className="flex justify-end">
                   <CopyButton text={attempt.text} label="Copy" small />
                 </div>
@@ -560,13 +651,19 @@ function CheckRow({ check, open, onToggle }: { check: DetectorCheck; open: boole
   );
 }
 
+function verdictBadge(attempt: HumanizeAttempt) {
+  if (attempt.error) return <Badge tone="bad">Failed</Badge>;
+  if (attempt.passed) return <Badge tone="good">Passed</Badge>;
+  return <Badge tone="warn">Not passed · {round(attempt.worst)}% AI</Badge>;
+}
+
 function Badge({ tone, children }: { tone: 'good' | 'warn' | 'bad'; children: React.ReactNode }) {
   const tones = {
     good: 'bg-emerald-500/15 text-emerald-700 ring-emerald-500/30 dark:text-emerald-300',
     warn: 'bg-amber-500/15 text-amber-700 ring-amber-500/30 dark:text-amber-300',
     bad: 'bg-red-500/15 text-red-700 ring-red-500/30 dark:text-red-300',
   };
-  return <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1', tones[tone])}>{children}</span>;
+  return <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ring-1', tones[tone])}>{children}</span>;
 }
 
 function CopyButton({ text, label, small, disabled }: { text: string; label: string; small?: boolean; disabled?: boolean }) {
