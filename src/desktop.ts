@@ -34,6 +34,8 @@ export type DesktopBridge = {
   apiRemove: () => Promise<ApiState>;
   /** Which humanizer Humanize uses, by name. */
   apiSelect: (humanizer: string) => Promise<ApiState>;
+  /** Turns one AI detector of the API JSON on or off (kept with the saved API). */
+  apiSetDetector: (name: string, on: boolean) => Promise<ApiState>;
   /**
    * The best text for `text`, with a report of every try. detectOriginal: check `text` itself first
    * (sent as attempt 0, marked original); if it already passes every detector it isn't humanized.
@@ -123,7 +125,8 @@ declare global {
  * The Humanize API (electron/humanize.ts). source: the imported file's path, or "pasted"; none:
  * nothing imported. error: why the JSON can't be used now (the file moved, or broke).
  */
-export type ApiState = { source?: string; humanizers: string[]; humanizer?: string; detectors: string[]; maxAttempts?: number; error?: string };
+/** switches: every AI detector in the API JSON, and whether it's on. */
+export type ApiState = { source?: string; humanizers: string[]; humanizer?: string; detectors: string[]; switches: { name: string; on: boolean }[]; maxAttempts?: number; error?: string };
 
 /** One detector's verdict on one attempt (electron/humanize.ts). passed: null when it couldn't be asked. */
 export type DetectorCheck = {

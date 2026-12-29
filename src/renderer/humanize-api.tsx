@@ -67,6 +67,18 @@ export function HumanizeApiSetting() {
               </select>
             </Field>
           )}
+          {state.switches.length > 0 && (
+            <Field label="AI detectors">
+              <ul className="divide-y divide-border rounded-lg border border-border">
+                {state.switches.map((detector) => (
+                  <li key={detector.name} className="flex items-center justify-between gap-3 px-3 py-2">
+                    <span className={cn('text-sm', !detector.on && 'text-muted-foreground line-through')}>{detector.name}</span>
+                    <Switch label={detector.name} on={detector.on} onChange={(on) => void window.desktop.apiSetDetector(detector.name, on).then(setState)} />
+                  </li>
+                ))}
+              </ul>
+            </Field>
+          )}
           {state.error && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">{state.error}</p>}
           {ready && (
             <p className="flex items-start gap-1.5 text-xs font-medium text-primary">
@@ -127,6 +139,24 @@ export function HumanizeApiSetting() {
 
       {error && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">{error}</p>}
     </div>
+  );
+}
+
+function Switch({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      onClick={() => onChange(!on)}
+      className={cn(
+        'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition focus-visible:outline-2 focus-visible:outline-ring',
+        on ? 'bg-primary' : 'bg-muted-foreground/30',
+      )}
+    >
+      <span className={cn('block size-4 rounded-full bg-background shadow transition-transform', on ? 'translate-x-[1.125rem]' : 'translate-x-0.5')} />
+    </button>
   );
 }
 

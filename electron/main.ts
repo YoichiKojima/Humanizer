@@ -6,7 +6,7 @@ import { claudeLimits, claudeLogin, claudeOpenLoginUrl, claudeState } from './cl
 import { codexLimits, codexLogin, codexLoginCancel, codexLogout, codexOpenLoginUrl, codexSetSource, codexState } from './codex';
 import { hotkeyList, registerHotkeys } from './hotkeys';
 import { watchInvisible, windowFor } from './invisible-prompt';
-import { apiImport, apiRemove, apiSelect, apiState, detect, detectStop, humanize, humanizeStop } from './humanize';
+import { apiImport, apiRemove, apiSelect, apiSetDetector, apiState, detect, detectStop, humanize, humanizeStop } from './humanize';
 import { setUpTray, showWindow, trayMode, trayPlatform } from './tray';
 import {
   isGhost,
@@ -138,6 +138,7 @@ ipcMain.handle('api:state', () => apiState());
 ipcMain.handle('api:import', answer(apiImport));
 ipcMain.handle('api:remove', () => apiRemove());
 ipcMain.handle('api:select', (_event, name: unknown) => apiSelect(name));
+ipcMain.handle('api:detector', (_event, name: unknown, on: unknown) => apiSetDetector(name, on));
 ipcMain.handle('humanize:run', (event, text: unknown, options: unknown) => {
   const send = (channel: string, ...args: unknown[]) => !event.sender.isDestroyed() && event.sender.send(channel, ...args);
   return answer(() =>

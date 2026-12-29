@@ -43,6 +43,7 @@ const bridge: DesktopBridge = {
   pathForFile: (file) => webUtils.getPathForFile(file),
   apiRemove: () => ipcRenderer.invoke('api:remove'),
   apiSelect: (humanizer) => ipcRenderer.invoke('api:select', humanizer),
+  apiSetDetector: (name, on) => ipcRenderer.invoke('api:detector', name, on),
   humanize: (text, options) => invoke('humanize:run', text, options),
   humanizeStop: () => ipcRenderer.send('humanize:stop'),
   detect: (text) => invoke('detect:run', text),

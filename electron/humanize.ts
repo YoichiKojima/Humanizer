@@ -26,10 +26,10 @@ type Humanizer = Api & { name: string; result?: string; detectors?: string[] };
 /** scale: what the score is multiplied by first (100 for a 0–1 score), so it reads as a percent; pass is in those units. */
 type Detector = Api & { name: string; score: string; scoreIs?: 'ai' | 'human'; scale?: number; pass: { below?: number; above?: number }; enabled?: boolean };
 /** originalDetectors: original_text_detectors, enabled ones only (not given: undefined). */
-type Config = { maxAttempts: number; humanizers: Humanizer[]; detectors: Detector[]; originalDetectors?: Detector[] };
+type Config = { maxAttempts: number; humanizers: Humanizer[]; detectors: Detector[]; originalDetectors?: Detector[]; /** Every detector in the file, on or off. */ all: Detector[] };
 
 /** What's saved (userData/api.json): the imported file's path, or the pasted JSON; and the humanizer picked. */
-type Saved = { path?: string; json?: string; humanizer?: string };
+type Saved = { path?: string; json?: string; humanizer?: string; /** Settings → Humanize API: each detector's on (true) or off (false), over the file's own "enabled". */ detectorOn?: Record<string, boolean> };
 
 const file = () => path.join(app.getPath('userData'), 'api.json');
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -49,7 +49,7 @@ function writeSaved(saved: Saved): void {
   fs.writeFileSync(file(), JSON.stringify(saved, null, 2));
 }
 
-function parseConfig(text: string): Config {
+function parseConfig(text: string, detectorOn: Record<string, boolean> = {}): Config {
   let json: unknown;
   try {
     json = JSON.parse(text);
@@ -78,7 +78,7 @@ function parseConfig(text: string): Config {
     const unknown = original.find((name) => !all.some((d) => d.name === name));
     if (unknown) throw new Error(`"original_text_detectors" lists a detector "${unknown}", but no detector has that name.`);
   }
-  const detectors = all.filter((d) => d.enabled !== false);
+  const detectors = all.filter((d) => detectorOn[d.name] ?? d.enabled !== false);
   for (const d of detectors) {
     if (d.scale !== undefined && (typeof d.scale !== 'number' || !Number.isFinite(d.scale) || d.scale <= 0)) throw new Error(`Detector "${d.name}": "scale" must be a positive number.`);
     if (!d.name || !d.url || !d.score) throw new Error(`Each detector needs "name", "url" and "score" (${JSON.stringify(d).slice(0, 80)}).`);
@@ -90,6 +90,7 @@ function parseConfig(text: string): Config {
     humanizers: humanizers as Humanizer[],
     detectors,
     originalDetectors: Array.isArray(original) ? detectors.filter((d) => original.includes(d.name)) : undefined,
+    all,
   };
 }
 
@@ -108,14 +109,14 @@ function readConfig(saved: Saved): Config {
     } catch (error) {
       throw new Error(`Couldn't read ${saved.path}: ${(error as Error).message}. Import the API JSON again in Settings.`);
     }
-    return parseConfig(text);
+    return parseConfig(text, saved.detectorOn);
   }
-  if (saved.json) return parseConfig(saved.json);
+  if (saved.json) return parseConfig(saved.json, saved.detectorOn);
   throw new Error('Import the API JSON in Settings first.');
 }
 
 function stateOf(saved: Saved): ApiState {
-  if (!saved.path && !saved.json) return { humanizers: [], detectors: [] };
+  if (!saved.path && !saved.json) return { humanizers: [], detectors: [], switches: [] };
   try {
     const config = readConfig(saved);
     return {
@@ -124,9 +125,10 @@ function stateOf(saved: Saved): ApiState {
       humanizer: saved.humanizer,
       detectors: detectorsFor(config, config.humanizers.find((h) => h.name === saved.humanizer)).map((d) => d.name),
       maxAttempts: config.maxAttempts,
+      switches: config.all.map((d) => ({ name: d.name, on: config.detectors.includes(d) })),
     };
   } catch (error) {
-    return { source: saved.path ?? 'pasted', humanizers: [], detectors: [], humanizer: saved.humanizer, error: (error as Error).message };
+    return { source: saved.path ?? 'pasted', humanizers: [], detectors: [], switches: [], humanizer: saved.humanizer, error: (error as Error).message };
   }
 }
 
@@ -139,9 +141,18 @@ export function apiImport(text: unknown, sourcePath?: unknown): ApiState {
   const old = readSaved();
   const names = config.humanizers.map((h) => h.name);
   const humanizer = old.humanizer && names.includes(old.humanizer) ? old.humanizer : names[0];
-  const saved: Saved = typeof sourcePath === 'string' && sourcePath ? { path: sourcePath, humanizer } : { json: text, humanizer };
+  const detectorOn = old.detectorOn;
+  const saved: Saved = typeof sourcePath === 'string' && sourcePath ? { path: sourcePath, humanizer, detectorOn } : { json: text, humanizer, detectorOn };
   writeSaved(saved);
   return stateOf(saved);
+}
+
+/** Settings → Humanize API: turns one detector on or off (kept with the saved API, not in the file). */
+export function apiSetDetector(name: unknown, on: unknown): ApiState {
+  if (typeof name !== 'string') throw new Error('Pick a detector.');
+  const saved = readSaved();
+  writeSaved({ ...saved, detectorOn: { ...saved.detectorOn, [name]: on === true } });
+  return stateOf(readSaved());
 }
 
 export function apiRemove(): ApiState {
