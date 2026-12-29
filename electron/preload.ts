@@ -78,6 +78,7 @@ const bridge: DesktopBridge = {
   aiCheckStop: () => ipcRenderer.send('ai:check-stop'),
   claudeState: () => ipcRenderer.invoke('claude:state'),
   claudeLogin: () => invoke('claude:login'),
+  claudeLoginCode: (code) => ipcRenderer.invoke('claude:login-code', code),
   claudeOpenLoginUrl: () => ipcRenderer.send('claude:open-login-url'),
   claudeLimits: () => invoke('claude:limits'),
   onClaudeLoginUrl: (callback) => {

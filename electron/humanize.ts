@@ -2,7 +2,7 @@ import { app, net } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { commonText } from '../src/common-text';
-import { aiMeaning, aiName, aiReady } from './ai';
+import { aiFix, aiMeaning, aiName, aiReady, aiRewrite } from './ai';
 import type { ApiState, DetectorCheck, DetectResult, HumanizeAttempt, HumanizeReport, HumanizeResult } from '../src/desktop';
 
 // The Humanize API: every API is described in one JSON (humanizer.api.json; see
@@ -321,12 +321,33 @@ export async function humanize(
     }
     // The original passing: nothing to humanize.
     const originalPassed = attempts[0]?.passed === true;
-    for (let n = 1; !originalPassed && n <= maxAttempts; n++) {
+    // Checks a candidate text: its detectors, then (when they pass, meaningToo, and the AI is ready) its meaning against the original.
+    const judge = async (n: number, by: string, text: string, detectors: Detector[], meaningToo = true, label?: string, basedOn?: number): Promise<HumanizeAttempt> => {
+      const checks = await Promise.all(detectors.map((d) => check(d, text, signal)));
+      const attempt: HumanizeAttempt = { attempt: n, humanizer: by, text, checks, passed: false, worst: worstOf(checks), ...(label && { label }) };
+      // An AI try: written from the original, in the style of the result it's based on (its meaning isn't checked).
+      if (basedOn !== undefined) attempt.meaning = { same: true, summary: `Written from the original, in the style of result ${basedOn}, by ${by}. Its meaning isn't checked.`, changes: [], by, basedOn };
+      if (!passedAll(checks)) return attempt;
+      if (!meaningToo || !(await aiReady())) {
+        attempt.passed = true;
+        return attempt;
+      }
+      attempt.meaning = await aiMeaning(input, text, signal);
+      attempt.passed = attempt.meaning.same !== false;
+      return attempt;
+    };
+    // n: the number of each try, in order. The humanizer's tries (rounds) are maxAttempts; the AI's tries
+    // after a meaning change have their own maxAttempts on top.
+    let n = 0;
+    let aiTries = 0;
+    for (let round = 1; !originalPassed && round <= maxAttempts; round++) {
       if (signal.aborted) break;
       // The humanizer picked now: changing it mid-run applies from the next result.
       const humanizer = current();
       const detectors = detectorsFor(config, humanizer);
-      const step = (message: string) => listeners.onProgress?.(`Attempt ${n}/${maxAttempts}: ${message}`);
+      n++;
+      const step = (message: string) => listeners.onProgress?.(`Attempt ${round}/${maxAttempts}: ${message}`);
+      const writer = humanizer.name;
       step(`humanizing with ${humanizer.name}…`);
       let output: string;
       try {
@@ -334,9 +355,9 @@ export async function humanize(
       } catch (error) {
         if (signal.aborted) break;
         // The first one failing is the run failing; later, the best so far is still an answer.
-        const message = `${humanizer.name}: ${(error as Error).message ?? error}`;
+        const message = `${writer}: ${(error as Error).message ?? error}`;
         if (attempts.every((a) => a.original)) throw new Error(message);
-        const failed: HumanizeAttempt = { attempt: n, humanizer: humanizer.name, text: '', checks: [], passed: false, worst: 100, error: message };
+        const failed: HumanizeAttempt = { attempt: n, humanizer: writer, text: '', checks: [], passed: false, worst: 100, error: message };
         attempts.push(failed);
         listeners.onAttempt?.(failed, maxAttempts);
         break;
@@ -352,7 +373,7 @@ export async function humanize(
       const askAi = passed && (await aiReady());
       const attempt: HumanizeAttempt = {
         attempt: n,
-        humanizer: humanizer.name,
+        humanizer: writer,
         text: output,
         checks,
         passed: passed && !askAi,
@@ -367,7 +388,7 @@ export async function humanize(
         continue;
       }
       step(`checking the meaning against the original with ${ai}…`);
-      const { check: meaning, corrected } = await aiMeaning(input, output, signal);
+      const meaning = await aiMeaning(input, output, signal);
       if (signal.aborted) {
         attempt.meaning = undefined;
         attempt.error = `Stopped before ${ai} checked its meaning.`;
@@ -382,42 +403,46 @@ export async function humanize(
         listeners.onAttempt?.(attempt, maxAttempts);
         break;
       }
-      // Changed, and no correction: humanize again.
-      if (!corrected) {
-        attempt.meaning = meaning;
-        listeners.onAttempt?.(attempt, maxAttempts);
-        step(`the meaning changed, and ${ai} couldn't put it right: trying again…`);
-        continue;
-      }
-      // Changed: the AI's correction (the humanizer's wording, the original's meaning) is the next
-      // result, checked by the same detectors (not by the AI again). It counts as one of the tries.
-      const from = n++;
-      attempt.meaning = { ...meaning, correctedIn: n };
+      // Changed: this result passed the detectors but not the meaning check. Then: 2. the AI writes the
+      // original again, in this result's style; if that is detected as AI, 3. this result with only the
+      // places the meaning check flagged put right. Each is checked by the detectors, then the meaning.
+      attempt.meaning = meaning;
       listeners.onAttempt?.(attempt, maxAttempts);
-      const fixed: HumanizeAttempt = {
-        attempt: n,
-        humanizer: ai,
-        text: corrected,
-        checks: [],
-        passed: false,
-        worst: 100,
-        meaning: { same: true, summary: `Result ${from} with its meaning put right by ${ai}.`, changes: [], by: ai, correctedFrom: from },
+      step(`failed: the meaning changed. Trying again with ${ai}…`);
+      let fixedOnce = false;
+      const tryAi = async (label: string, make: () => Promise<string>, name: string): Promise<HumanizeAttempt | undefined> => {
+        const basedOn = attempt.attempt;
+        n++;
+        aiTries++;
+        step(`${label}…`);
+        let text: string;
+        try {
+          text = await make();
+        } catch (error) {
+          if (signal.aborted) return undefined;
+          const failedTry: HumanizeAttempt = { attempt: n, humanizer: ai, label: name, text: '', checks: [], passed: false, worst: 100, error: `${ai}: ${(error as Error).message ?? error}` };
+          attempts.push(failedTry);
+          listeners.onAttempt?.(failedTry, maxAttempts);
+          return undefined;
+        }
+        // The AI's tries are checked by the detectors only (their meaning isn't checked).
+        const judged = await judge(n, ai, text, detectors, false, name, basedOn);
+        if (signal.aborted) return undefined;
+        attempts.push(judged);
+        listeners.onAttempt?.(judged, maxAttempts);
+        step(judged.checks.map(describe).join(', ') || 'no detectors');
+        return judged;
       };
-      attempts.push(fixed);
-      listeners.onAttempt?.(fixed, maxAttempts);
-      step(`the meaning changed: ${ai} put it right, checking with ${detectors.length} AI detectors…`);
-      const fixedChecks = await Promise.all(detectors.map((d) => check(d, corrected, signal)));
-      if (signal.aborted) {
-        fixed.error = 'Stopped before the AI detectors checked it.';
-        listeners.onAttempt?.(fixed, maxAttempts);
-        break;
+      const rewritten = aiTries < maxAttempts && !signal.aborted ? await tryAi(`${ai} writes the original again in this result's style`, () => aiRewrite(input, output, signal), 'AI rewrite') : undefined;
+      if (rewritten?.passed) {
+        fixedOnce = true;
+      } else if (rewritten && rewritten.checks.some((c) => c.passed === false) && aiTries < maxAttempts && !signal.aborted) {
+        // Detected as AI: this result, with only the changed places put right.
+        const fixed = await tryAi(`${ai} puts right the changed places of this result`, () => aiFix(output, input, meaning.changes, signal), 'AI fix');
+        if (fixed?.passed) fixedOnce = true;
       }
-      fixed.checks = fixedChecks;
-      fixed.passed = passedAll(fixedChecks);
-      fixed.worst = worstOf(fixedChecks);
-      listeners.onAttempt?.(fixed, maxAttempts);
-      step(`${ai}'s correction: ${fixedChecks.map(describe).join(', ') || 'no detectors'}${fixed.passed ? '' : ': humanizing again…'}`);
-      if (fixed.passed) break;
+      if (fixedOnce) break;
+      continue;
     }
     if (signal.aborted) throw new Error('Stopped.');
     const scored = attempts.filter((a) => a.text);

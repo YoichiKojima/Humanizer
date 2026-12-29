@@ -82,6 +82,8 @@ export type DesktopBridge = {
   claudeState: () => Promise<ClaudeState>;
   /** Runs `claude auth login` (without opening the browser); resolves once signed in. Rejects with why not. */
   claudeLogin: () => Promise<ClaudeState>;
+  /** Sends the code from the sign-in page to Claude Code's sign-in in progress. false: none is waiting. */
+  claudeLoginCode: (code: string) => Promise<boolean>;
   /** Opens the sign-in page in the browser. */
   claudeOpenLoginUrl: () => void;
   /** The Claude plan's 5-hour and weekly usage (a one-word Haiku request; a few seconds). Rejects without a subscription. */
@@ -149,6 +151,8 @@ export type DetectorCheck = {
  * became. correctedFrom: this result is its correction of that one.
  */
 export type MeaningCheck = {
+  /** An AI try written from the original in another result's style: the number of that result (not checked for its meaning). */
+  basedOn?: number;
   same: boolean | null;
   summary: string;
   changes: { original: string; rewrite: string; problem: string }[];
@@ -161,6 +165,8 @@ export type MeaningCheck = {
 export type HumanizeAttempt = {
   /** 1, 2, …; the original text, checked as it is: 0. */
   attempt: number;
+  /** An AI try after a meaning change ("AI rewrite", "AI fix"); shown in its place of "Result n". */
+  label?: string;
   /** The original text, checked before humanizing (not a humanizer's result). */
   original?: boolean;
   /** The humanizer that made it (its name in the API JSON). */

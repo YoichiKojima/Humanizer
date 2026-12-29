@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron';
 import path from 'node:path';
 import { appIcon } from './app-icon';
 import { aiCheck, aiCheckStop, aiModels, aiSetModel, aiSetProvider, aiState } from './ai';
-import { claudeLimits, claudeLogin, claudeOpenLoginUrl, claudeState } from './claude';
+import { claudeLimits, claudeLogin, claudeLoginCode, claudeOpenLoginUrl, claudeState } from './claude';
 import { codexLimits, codexLogin, codexLoginCancel, codexLogout, codexOpenLoginUrl, codexSetSource, codexState } from './codex';
 import { hotkeyList, registerHotkeys } from './hotkeys';
 import { watchInvisible, windowFor } from './invisible-prompt';
@@ -33,6 +33,22 @@ const hexColor = /^#[0-9a-f]{6}$/i;
 // macOS keeps its native traffic lights; elsewhere the page draws pin, minimize and close.
 const nativeButtons = process.platform === 'darwin';
 
+/**
+ * Keeps the pin: Windows can put another topmost window above a pinned one (after it's been in the
+ * background a while), so the pin is set again when the window loses focus, and every few seconds
+ * while it's pinned and in the background.
+ */
+function keepPinned(win: BrowserWindow): void {
+  const reassert = () => {
+    if (!win.isDestroyed() && win.isAlwaysOnTop()) win.setAlwaysOnTop(true, 'screen-saver');
+  };
+  win.on('blur', () => setTimeout(reassert, 150));
+  const timer = setInterval(() => {
+    if (!win.isFocused()) reassert();
+  }, 3000);
+  win.once('closed', () => clearInterval(timer));
+}
+
 function createWindow(): void {
   const win = new BrowserWindow({
     // Where it was last time, moved back on screen if need be; centered the first time.
@@ -59,6 +75,7 @@ function createWindow(): void {
     },
   });
   keepWindowState(win);
+  keepPinned(win);
   if (savedGhost()) setGhost(win, true);
   setUpTray(win);
   registerHotkeys(win);
@@ -173,6 +190,7 @@ ipcMain.handle('ai:check', answer(aiCheck));
 ipcMain.on('ai:check-stop', () => aiCheckStop());
 // Settings → AI → Claude (claude.ts): Claude Code's sign-in on this PC.
 ipcMain.handle('claude:state', () => claudeState());
+ipcMain.handle('claude:login-code', (_event, code: unknown) => typeof code === 'string' && claudeLoginCode(code));
 ipcMain.handle('claude:login', (event) => {
   const send = (channel: string, ...args: unknown[]) => !event.sender.isDestroyed() && event.sender.send(channel, ...args);
   return answer(() => claudeLogin((url) => send('claude:login-url', url)))(event);

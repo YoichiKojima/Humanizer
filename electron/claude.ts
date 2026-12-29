@@ -162,6 +162,17 @@ export function claudeLogin(onUrl: (url: string) => void): Promise<ClaudeState> 
   });
 }
 
+/**
+ * Sends the code the sign-in page shows to the sign-in in progress, as Claude Code asks for it on its
+ * own input (like VS Code's). false: no sign-in is waiting for one.
+ */
+export function claudeLoginCode(code: string): boolean {
+  const child = login?.child;
+  if (!child?.stdin || !code.trim()) return false;
+  child.stdin.write(`${code.trim()}\n`);
+  return true;
+}
+
 /** Stops the sign-in in progress: claudeLogin() then rejects with "Sign-in cancelled.". */
 export function claudeLoginCancel(): void {
   if (!login) return;

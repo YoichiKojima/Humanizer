@@ -114,7 +114,7 @@ function sorted(attempts: HumanizeAttempt[], sort: Sort): HumanizeAttempt[] {
 }
 
 /** "Original", or "Result n". */
-const nameOf = (attempt: HumanizeAttempt) => (attempt.original ? 'Original' : `Result ${attempt.attempt}`);
+const nameOf = (attempt: HumanizeAttempt) => (attempt.original ? 'Original' : (attempt.label ?? `Result ${attempt.attempt}`));
 
 export function ResultModal({ run, onStop, onContinue, onClose }: { run: HumanizeRun | null; onStop: () => void; onContinue: () => void; onClose: () => void }) {
   const panel = useRef<HTMLElement>(null);
@@ -470,7 +470,7 @@ function Status({ run, count, chosen }: { run: HumanizeRun; count: number; chose
     return (
       <p className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
         <CircleCheck className="size-3.5 shrink-0" aria-hidden />
-        Passed every detector on result {chosen.attempt}
+        Passed every detector on {chosen.label ? chosen.label : `result ${chosen.attempt}`}
         {chosen.meaning?.correctedFrom !== undefined ? `, with the meaning of result ${chosen.meaning.correctedFrom} put right by ${chosen.humanizer ?? 'Codex'}.` : chosen.meaning?.same ? ', with the same meaning as the original.' : '.'}
       </p>
     );
@@ -482,7 +482,7 @@ function Status({ run, count, chosen }: { run: HumanizeRun; count: number; chose
       <span>
         {run.error ? `${run.error} ` : ''}
         {stopped ? `Stopped after ${count} result${count === 1 ? '' : 's'}.` : `Didn't pass every detector in ${count} result${count === 1 ? '' : 's'}.`}
-        {chosen ? ` Showing ${chosen.original ? 'the original' : `result ${chosen.attempt}`}, the lowest score (worst: ${round(chosen.worst)}% AI).` : ''}
+        {chosen ? ` Showing ${chosen.original ? 'the original' : (chosen.label ?? `result ${chosen.attempt}`)}, the lowest score (worst: ${round(chosen.worst)}% AI).` : ''}
       </span>
     </p>
   );
@@ -704,6 +704,8 @@ function MeaningRow({ meaning, open, onToggle }: { meaning: MeaningCheck; open: 
             <span className="font-medium text-amber-600 dark:text-amber-400">Comparing with the original…</span>
           ) : meaning.same === null ? (
             <span className="text-muted-foreground">Skipped: {meaning.error?.slice(0, 60)}</span>
+          ) : meaning.basedOn !== undefined ? (
+            <span className="font-semibold">From result {meaning.basedOn}</span>
           ) : meaning.correctedFrom !== undefined ? (
             <span className="font-semibold">Corrected from result {meaning.correctedFrom}</span>
           ) : meaning.same ? (
